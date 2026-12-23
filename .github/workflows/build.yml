@@ -18,7 +18,8 @@ jobs:
       matrix:
         include:
           - { os: windows-latest, args: "--bundles nsis" }
-          - { os: macos-latest, args: "--target universal-apple-darwin --bundles dmg", targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
+          # Intel, because GitHub often has no Apple silicon machine free. The app is built for both.
+          - { os: macos-15-intel, args: "--target universal-apple-darwin --bundles dmg", targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
           - { os: ubuntu-22.04, args: "--bundles appimage,deb" }
     runs-on: ${{ matrix.os }}
     steps:
@@ -36,11 +37,11 @@ jobs:
       - run: npm ci
       - run: cargo test --release -p lanefuse-engine
       - run: cargo build --release -p lanefuse-cli
-      - name: Second Mac architecture for the command line tool
+      - name: Command line tool for both kinds of Mac
         if: runner.os == 'macOS'
         run: |
-          cargo build --release -p lanefuse-cli --target x86_64-apple-darwin
-          lipo -create -output target/release/cli-universal target/release/lanefuse-cli target/x86_64-apple-darwin/release/lanefuse-cli
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do cargo build --release -p lanefuse-cli --target $t; done
+          lipo -create -output target/release/cli-universal target/{aarch64,x86_64}-apple-darwin/release/lanefuse-cli
           mv target/release/cli-universal target/release/lanefuse-cli
       - run: npx tauri build ${{ matrix.args }}
 

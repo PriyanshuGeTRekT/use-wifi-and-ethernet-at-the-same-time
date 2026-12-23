@@ -171,7 +171,7 @@ async fn main() -> Result<()> {
                     split::State::Done if v.sha256.is_empty() => {}
                     split::State::Done => {
                         eprintln!();
-                        let names = |id: &str| e.link(id).map(|l| l.info().name).unwrap_or_default();
+                        let names = |id: &str| e.link(id).map_or(id.to_string(), |l| l.info().name);
                         let by: Vec<String> = v.by_link.iter().map(|(k, n)| format!("{} {}", names(k), human(*n))).collect();
                         println!("{}\n{} in {:.1} s ({:.0} Mbps): {}\nsha256 {}", v.path, human(v.size), v.seconds, v.size as f64 * 8e-6 / v.seconds, by.join(", "), v.sha256);
                         return Ok(());
