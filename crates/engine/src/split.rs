@@ -1,7 +1,7 @@
 //! Downloads one file over all links at once. A normal download is a single connection and stays on one
 //! link; this asks for different pieces of the same file through each link and puts them together.
 use crate::{
-    engine::{now_ms, Engine},
+    engine::{now_ms, Engine, LinkState},
     net,
 };
 use anyhow::{anyhow, bail, ensure, Result};
@@ -95,9 +95,17 @@ impl Download {
 pub fn safe_name(s: &str) -> String {
     let s = s.rsplit(['/', '\\']).next().unwrap_or("");
     let s: String = s.chars().map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '_' } else { c }).collect();
-    let s = s.trim_matches([' ', '.']).chars().take(180).collect::<String>();
-    let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
-    let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str()) || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")));
+    // File systems count bytes, and one letter can take up to four. The end stays, it says what kind of file it is.
+    let s = s.trim_matches([' ', '.']);
+    let ext = s.rfind('.').map(|i| &s[i..]).filter(|e| e.len() <= 20).unwrap_or("");
+    let mut n = (s.len() - ext.len()).min(200);
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    let s = format!("{}{ext}", &s[..n]);
+    let stem = s.split('.').next().unwrap_or("").trim_end().to_uppercase();
+    let numbered = stem.chars().count() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT"));
+    let reserved = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()) || numbered;
     if s.is_empty() { "download".into() } else if reserved { format!("_{s}") } else { s }
 }
 
@@ -218,6 +226,8 @@ struct Job {
     total: AtomicU64,
     size: u64,
     map: Mutex<Vec<u8>>,
+    /// Set when the disk fails, which no other link can help with.
+    broken: Mutex<Option<String>>,
 }
 
 async fn fetch(j: &Job, c: &reqwest::Client, p: &Piece, count: &AtomicU64, link: u8) -> Result<()> {
@@ -226,10 +236,12 @@ async fn fetch(j: &Job, c: &reqwest::Client, p: &Piece, count: &AtomicU64, link:
     if let Some(t) = &j.tag {
         q = q.header(header::IF_RANGE, t);
     }
-    let r = q.send().await?;
+    // Some servers accept a connection and then never answer.
+    let r = tokio::time::timeout(Duration::from_secs(20), q.send()).await??;
     ensure!(r.status() == StatusCode::PARTIAL_CONTENT, "the server answered {}", r.status());
     let range = r.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).unwrap_or("");
     ensure!(range.starts_with(&format!("bytes {from}-")), "the server sent the wrong part of the file");
+    ensure!(range.ends_with(&format!("/{}", j.size)) || range.ends_with("/*"), "the file changed on the server");
     let mut s = r.bytes_stream();
     let (t0, mut t) = (Instant::now(), Instant::now());
     while let Some(b) = tokio::time::timeout(Duration::from_secs(20), s.next()).await? {
@@ -245,11 +257,15 @@ async fn fetch(j: &Job, c: &reqwest::Client, p: &Piece, count: &AtomicU64, link:
             span.0 += n as u64;
             (at, n, span.0 == span.1)
         };
-        write_at(&j.file, &b[..n], at)?;
+        if let Err(e) = write_at(&j.file, &b[..n], at) {
+            p.span.lock().0 = at; // these bytes are still missing
+            *j.broken.lock() = Some(e.to_string());
+            return Err(e.into());
+        }
         count.fetch_add(n as u64, Relaxed);
         j.total.fetch_add(n as u64, Relaxed);
         if n > 0 {
-            let cell = |b: u64| (b * CELLS / j.size) as usize;
+            let cell = |b: u64| (b as u128 * CELLS as u128 / j.size as u128) as usize;
             j.map.lock()[cell(at)..=cell(at + n as u64 - 1)].fill(link);
         }
         if full {
@@ -264,19 +280,29 @@ async fn fetch(j: &Job, c: &reqwest::Client, p: &Piece, count: &AtomicU64, link:
     Ok(())
 }
 
-async fn lane(j: Arc<Job>, c: reqwest::Client, count: Arc<AtomicU64>, stop: CancellationToken, first: Option<Arc<Piece>>, mut rate: u64, link: u8) {
+/// One connection. It fetches pieces until the file is complete, because a piece of a link that dies
+/// needs someone to take it over. `stop` ends it early: the download was stopped, or its link reached its limit.
+async fn lane(j: Arc<Job>, l: Arc<LinkState>, c: reqwest::Client, count: Arc<AtomicU64>, stop: CancellationToken, first: Option<Arc<Piece>>, mut rate: u64, link: u8) {
     let mut misses = 0;
     let mut first = first;
-    while misses < 6 && !stop.is_cancelled() {
-        let Some(p) = first.take().or_else(|| next_piece(&j.waiting, &j.active, rate)) else { return };
-        let r = tokio::select! { r = fetch(&j, &c, &p, &count, link) => r, _ = stop.cancelled() => return };
+    while misses < 6 && !stop.is_cancelled() && j.total.load(Relaxed) < j.size && j.broken.lock().is_none() {
+        let got = if first.is_some() || l.up.load(Relaxed) { first.take().or_else(|| next_piece(&j.waiting, &j.active, rate)) } else { None };
+        let Some(p) = got else {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            continue;
+        };
+        let before = p.span.lock().0;
+        let r = tokio::select! {
+            r = fetch(&j, &c, &p, &count, link) => r,
+            _ = stop.cancelled() => Err(anyhow!("stopped")),
+            _ = l.gone() => Err(anyhow!("the link is down")),
+        };
         match r {
             Ok(()) => {
                 misses = 0;
                 rate = p.rate.load(Relaxed);
             }
             Err(_) => {
-                misses += 1;
                 rate /= 2;
                 let (pos, end) = {
                     let mut span = p.span.lock();
@@ -284,9 +310,14 @@ async fn lane(j: Arc<Job>, c: reqwest::Client, count: Arc<AtomicU64>, stop: Canc
                     span.1 = span.0; // no longer ours
                     was
                 };
+                // A connection that got something done is worth another try, however often it breaks.
+                misses = if pos > before { 1 } else { misses + 1 };
                 if pos < end {
                     // Whoever is free next continues exactly where this one stopped, maybe on another link.
                     j.waiting.lock().push_front(Piece::new(pos, end, 1));
+                }
+                if stop.is_cancelled() {
+                    return;
                 }
                 tokio::time::sleep(Duration::from_millis(300 << misses)).await;
             }
@@ -331,7 +362,7 @@ pub fn start(e: &Arc<Engine>, url: &str, dir: &Path) -> Result<Arc<Download>> {
 
 async fn run(e: &Arc<Engine>, d: &Arc<Download>, url: Url, dir: &Path) -> Result<()> {
     let t0 = Instant::now();
-    let states = e.enabled();
+    let states = e.workers();
     let links: Vec<_> = states.iter().map(|l| l.info()).collect();
     let clients = links.iter().map(|l| Ok((l.clone(), net::http(l).http1_only().build()?))).collect::<Result<Vec<_>>>()?;
     // Ask for the first byte only: the answer tells the size and whether pieces are possible.
@@ -396,26 +427,41 @@ async fn run(e: &Arc<Engine>, d: &Arc<Download>, url: Url, dir: &Path) -> Result
     let mut last = (Instant::now(), BTreeMap::new(), 0.0);
 
     if pieces {
-        let _ = r.bytes().await; // keeps the connection open for the first piece
+        let mut r = r;
+        let _ = tokio::time::timeout(Duration::from_secs(2), r.chunk()).await; // lets the first piece use this connection
+        drop(r);
         file.set_len(size)?;
         // One rate per connection, grouped by link. Small files don't need all of them.
         let lanes_each = LANES.min((size / (links.len() as u64 * SMALLEST)).max(1) as usize);
         let rates: Vec<u64> = states.iter().flat_map(|l| std::iter::repeat_n((l.capacity() / lanes_each as f64) as u64, lanes_each)).collect();
         let mut first: VecDeque<_> = cut(size, &rates).into();
-        let j = Arc::new(Job { url: final_url.clone(), tag, file, waiting: Default::default(), active: Mutex::new(first.iter().cloned().collect()), total: AtomicU64::new(0), size, map: Mutex::new(vec![0; CELLS as usize]) });
+        let j = Arc::new(Job { url: final_url.clone(), tag, file, waiting: Default::default(), active: Mutex::new(first.iter().cloned().collect()), total: AtomicU64::new(0), size, map: Mutex::new(vec![0; CELLS as usize]), broken: Default::default() });
         d.view.lock().links = links.iter().map(|l| l.id.clone()).collect();
         let mut lanes = tokio::task::JoinSet::new();
+        let stops: Vec<CancellationToken> = links.iter().map(|_| d.stop.child_token()).collect();
         for (n, ((_, c), l)) in clients.iter().zip(&links).enumerate() {
             let count = Arc::new(AtomicU64::new(0));
             d.counts.lock().insert(l.id.clone(), count.clone());
             for _ in 0..lanes_each {
                 let p = first.pop_front();
                 let rate = p.as_ref().map_or(1, |p| p.rate.load(Relaxed));
-                lanes.spawn(lane(j.clone(), c.clone(), count.clone(), d.stop.clone(), p, rate, n as u8 + 1));
+                lanes.spawn(lane(j.clone(), states[n].clone(), c.clone(), count.clone(), stops[n].clone(), p, rate, n as u8 + 1));
             }
         }
         let mut tick = tokio::time::interval(Duration::from_millis(250));
+        let mut moved = (Instant::now(), 0);
         loop {
+            // A link that was switched off or reached its data limit leaves; the others do its part.
+            if stops.iter().any(|s| !s.is_cancelled()) {
+                let may: Vec<String> = e.enabled().iter().map(|l| l.id()).collect();
+                links.iter().zip(&stops).filter(|(l, _)| !may.contains(&l.id)).for_each(|(_, s)| s.cancel());
+            }
+            let now = j.total.load(Relaxed);
+            if now != moved.1 {
+                moved = (Instant::now(), now);
+            } else if moved.0.elapsed() > Duration::from_secs(90) {
+                break; // nothing arrives on any link
+            }
             let done = tokio::select! { _ = tick.tick() => false, r = lanes.join_next() => r.is_none() || j.total.load(Relaxed) >= size };
             if done || last.0.elapsed() > Duration::from_millis(240) {
                 meter(&j.total, &mut last);
@@ -425,15 +471,22 @@ async fn run(e: &Arc<Engine>, d: &Arc<Download>, url: Url, dir: &Path) -> Result
                 break;
             }
         }
+        lanes.shutdown().await;
         if d.stop.is_cancelled() {
             bail!("stopped");
         }
-        ensure!(j.total.load(Relaxed) == size, "The connection kept failing. {} of {} arrived.", crate::watch::human(j.total.load(Relaxed)), crate::watch::human(size));
+        if let Some(why) = j.broken.lock().take() {
+            bail!("The file could not be saved: {why}");
+        }
+        let all = j.total.load(Relaxed) == size;
+        ensure!(all || !stops.iter().all(|s| s.is_cancelled()), "Every link is switched off or has reached its data limit.");
+        ensure!(all, "The connection kept failing. {} of {} arrived.", crate::watch::human(j.total.load(Relaxed)), crate::watch::human(size));
         j.file.sync_all()?;
     } else {
         // Ask again without a range, over the link that worked.
         drop(r);
-        let r = c0.get(final_url.clone()).send().await?.error_for_status()?;
+        let ask = tokio::time::timeout(Duration::from_secs(30), c0.get(final_url.clone()).send());
+        let r = tokio::select! { r = ask => r.map_err(|_| anyhow!("The server did not answer."))??, _ = d.stop.cancelled() => bail!("stopped") }.error_for_status()?;
         d.view.lock().size = r.content_length().unwrap_or(0);
         let count = Arc::new(AtomicU64::new(0));
         d.counts.lock().insert(l0.id.clone(), count.clone());
@@ -490,6 +543,11 @@ mod tests {
         for (a, b) in [("../../evil.exe", "evil.exe"), ("a\\b\\c.zip", "c.zip"), ("con.txt", "_con.txt"), ("x:y?.iso", "x_y_.iso"), ("..", "download"), ("", "download"), ("com1", "_com1"), ("common.zip", "common.zip")] {
             assert_eq!(safe_name(a), b, "{a}");
         }
+        for odd in ["NUL .txt", "COM\u{b9}", "conin$"] {
+            assert!(safe_name(odd).starts_with('_'), "{odd}");
+        }
+        let long = safe_name(&format!("{}.mkv", "\u{928}".repeat(300)));
+        assert!(long.len() <= 204 && long.ends_with(".mkv"), "{}", long.len());
         let u = Url::parse("https://a.example/files/My%20File.zip?x=1").unwrap();
         assert_eq!(name_from(None, &u), "My File.zip");
         assert_eq!(name_from(Some("attachment; filename=\"../r.bin\""), &u), "r.bin");

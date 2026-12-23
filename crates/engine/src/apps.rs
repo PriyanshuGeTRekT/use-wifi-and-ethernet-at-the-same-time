@@ -80,8 +80,9 @@ pub fn sockets() -> Vec<Sock> {
 
 /// The program that opened a connection to LaneFuse from this local address.
 pub fn owner(client: SocketAddr) -> Option<App> {
-    let pid = get_sockets_info(AddressFamilyFlags::IPV4, ProtocolFlags::TCP).ok()?.into_iter().find_map(|s| match s.protocol_socket_info {
-        ProtocolSocketInfo::Tcp(t) if t.local_port == client.port() && t.local_addr == client.ip() => s.associated_pids.first().copied(),
+    // Java, .NET and others use IPv6 sockets for IPv4 addresses too.
+    let pid = get_sockets_info(AddressFamilyFlags::IPV4 | AddressFamilyFlags::IPV6, ProtocolFlags::TCP).ok()?.into_iter().find_map(|s| match s.protocol_socket_info {
+        ProtocolSocketInfo::Tcp(t) if t.local_port == client.port() && t.local_addr.to_canonical() == client.ip() => s.associated_pids.first().copied(),
         _ => None,
     })?;
     Some(app(pid))

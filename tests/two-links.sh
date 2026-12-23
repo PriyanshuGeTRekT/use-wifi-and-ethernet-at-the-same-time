@@ -6,16 +6,18 @@ set -euo pipefail
 CLI=$(realpath "$1"); HERE=$(dirname "$(realpath "$0")"); TMP=$(mktemp -d); SERVER=151.101.9.9; PROXY=socks5h://127.0.0.1:7799
 export LANEFUSE_HOME=$TMP/home; mkdir -p "$LANEFUSE_HOME"
 fail() { echo "FAILED: $*"; cat "$TMP/log" 2>/dev/null || true; exit 1; }
-cleanup() { trap - EXIT; ip netns pids lf-pc 2>/dev/null | xargs -r kill 2>/dev/null || true; ip netns pids lf-net 2>/dev/null | xargs -r kill 2>/dev/null || true; ip netns del lf-pc 2>/dev/null || true; ip netns del lf-net 2>/dev/null || true; }
+cleanup() { trap - EXIT; ip netns pids lf-pc 2>/dev/null | xargs -r kill 2>/dev/null || true; ip netns pids lf-net 2>/dev/null | xargs -r kill 2>/dev/null || true; ip netns del lf-pc 2>/dev/null || true; ip netns del lf-net 2>/dev/null || true; rm -rf /etc/netns/lf-pc; }
 trap cleanup EXIT
 pc() { ip netns exec lf-pc "$@"; }
 net() { ip netns exec lf-net "$@"; }
 
+mkdir -p /etc/netns/lf-pc; printf '127.0.0.1 localhost\n%s mine.example\n0.0.0.0 blocked.example\n127.0.0.1 dev.example\n' $SERVER > /etc/netns/lf-pc/hosts
 ip netns add lf-pc; ip netns add lf-net
 pc ip link set lo up; net ip link set lo up
 for a in 1.1.1.1 $SERVER; do net ip addr add $a/32 dev lo; done
 link() { # name, subnet, rate, metric
-  ip link add "$1" netns lf-pc type veth peer name "$1" netns lf-net
+  ip link add lf-a type veth peer name lf-b # this machine may have an eth0 of its own
+  ip link set lf-a netns lf-pc name "$1"; ip link set lf-b netns lf-net name "$1"
   pc ip addr add "$2.2/24" dev "$1"; net ip addr add "$2.1/24" dev "$1"
   pc ip link set "$1" up; net ip link set "$1" up
   net tc qdisc add dev "$1" root tbf rate "$3" burst 64kb latency 40ms
@@ -45,6 +47,25 @@ pc "$CLI" get "http://$SERVER/file.bin" -d "$TMP" | tee "$TMP/get"
 grep -q eth0 "$TMP/get" && grep -q wlan0 "$TMP/get" || fail "only one link was used"
 pc "$CLI" get "http://$SERVER/plain.bin" -d "$TMP" > /dev/null
 [ "$(sha256sum < "$TMP/plain.bin" | cut -d' ' -f1)" = "$HASH" ] || fail "the file without ranges is damaged"
+
+echo "== names in the hosts file"
+[ "$(pc curl -s --max-time 5 --proxy $PROXY http://mine.example/sha256)" = "$HASH" ] || fail "a name from the hosts file does not work"
+pc curl -s --max-time 5 --proxy $PROXY http://blocked.example/ip > /dev/null && fail "a name blocked in the hosts file works"
+pc python3 "$HERE/server.py" 8099 1000 & sleep 1
+[ "$(pc curl -s --max-time 5 --proxy $PROXY http://dev.example:8099/ip)" = 127.0.0.1 ] || fail "a name for this computer does not work"
+echo "ok"
+
+echo "== a backup link and a data limit"
+used() { grep -oE "$1 [0-9]+" "$TMP/get" | grep -oE '[0-9]+$' || echo 0; } # megabytes
+one() { mkdir -p "$TMP/h$1"; echo "{\"links\":{\"wlan0\":$2}}" > "$TMP/h$1/settings.json"; rm -f "$TMP/file.bin"; LANEFUSE_HOME=$TMP/h$1 pc "$CLI" get "http://$SERVER/file.bin" -d "$TMP" > "$TMP/get" 2>&1; tail -2 "$TMP/get"; [ "$(sha256sum < "$TMP/file.bin" | cut -d' ' -f1)" = "$HASH" ] || fail "the file is damaged"; }
+one 1 '{"role":"backup"}'; grep -q wlan0 <(tail -2 "$TMP/get") && fail "the backup link was used"
+one 2 '{"capBytes":6000000}'; W=$(tail -2 "$TMP/get" | grep -oE 'wlan0 [0-9]+' | grep -oE '[0-9]+$'); [ "$W" -ge 2 ] && [ "$W" -le 16 ] || fail "wlan0 moved $W MB with a limit of 6 MB"
+
+echo "== a VPN is noticed"
+pc "$CLI" links | grep -q VPN && fail "a VPN where there is none"
+pc ip tuntap add tun0 mode tun; pc ip addr add 10.99.0.2/24 dev tun0; pc ip link set tun0 up; pc ip route add default dev tun0 metric 5
+pc "$CLI" links | grep 'VPN "tun0"' || fail "the VPN was not noticed"
+pc ip link del tun0
 
 echo "== a link dies while a file is split over it"
 rm "$TMP/file.bin"; (sleep 2; net tc qdisc replace dev wlan0 root netem loss 100%) &

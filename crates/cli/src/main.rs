@@ -73,6 +73,22 @@ fn parse<T: for<'a> serde::Deserialize<'a>>(kebab: &str) -> Result<T> {
     serde_json::from_value(serde_json::Value::String(camel)).map_err(|_| anyhow::anyhow!("unknown choice: {kebab}"))
 }
 
+/// Ctrl+C, a closed console window, or the end of the session.
+async fn stopped() {
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows::*;
+        let (Ok(mut close), Ok(mut off), Ok(mut stop)) = (ctrl_close(), ctrl_shutdown(), ctrl_break()) else { return std::future::pending().await };
+        tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = close.recv() => {}, _ = off.recv() => {}, _ = stop.recv() => {} }
+    }
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::*;
+        let (Ok(mut term), Ok(mut hup)) = (signal(SignalKind::terminate()), signal(SignalKind::hangup())) else { return std::future::pending().await };
+        tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {}, _ = hup.recv() => {} }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     if sysproxy::flags() {
@@ -101,6 +117,9 @@ async fn main() -> Result<()> {
                 let p = l.public.as_ref().map(|p| format!("{} ({})", p.isp, p.country)).unwrap_or_default();
                 println!("{:<14} {:?}  {}  {} Mbps link  ping {:.0} ms  {}  {}", l.info.name, l.info.kind, l.info.ip, l.info.link_mbps, l.ping.unwrap_or(0.0), if l.up { "up" } else { "down" }, p);
             }
+            if let Some(v) = &s.vpn {
+                println!("Note: the VPN \"{v}\" is on. What LaneFuse combines goes around it.");
+            }
             if !s.shared_line.is_empty() {
                 println!("Note: some of these share one internet line, so their speeds won't add up.");
             }
@@ -112,11 +131,12 @@ async fn main() -> Result<()> {
             let port = e.fuse_on().await?;
             println!("LaneFuse is on: SOCKS5 and HTTP proxy at 127.0.0.1:{port}. Press Ctrl+C to stop.");
             let end = async { match seconds { Some(s) => tokio::time::sleep(Duration::from_secs(s)).await, None => std::future::pending().await } };
-            tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = end => {} }
+            tokio::select! { _ = stopped() => {}, _ = end => {} }
             for l in e.snapshot().links {
                 println!("{:<14} {} received, {} sent through LaneFuse", l.info.name, human(l.fused_rx), human(l.fused_tx));
             }
             e.fuse_off().await;
+            e.save();
         }
         Cmd::Test => {
             e.start();
@@ -132,6 +152,7 @@ async fn main() -> Result<()> {
             println!("{:<14} {:>7.1} down {:>7.1} up Mbps   {:.2}x the best single link   ({} used)", "Together", r.down, r.up, r.gain(), human(r.bytes));
         }
         Cmd::Get { url, dir } => {
+            e.start(); // notices a link that dies or reaches its data limit
             let d = split::start(&e, &url, &dir)?;
             loop {
                 tokio::time::sleep(Duration::from_millis(500)).await;

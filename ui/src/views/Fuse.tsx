@@ -56,7 +56,7 @@ function Hero() {
       <div className="total low">
         <p><Icon name="up" size={14} />{ub} {uu} up{s.fused && <> · on for {span((Date.now() - s.since) / 1000)}</>}</p>
       </div>
-      {s.fused && !config.systemProxy && <p className="strip note"><Icon name="note" />Only apps you point at 127.0.0.1:{s.port} use it. You turned off the system proxy in Settings.</p>}
+      {s.fused && !s.proxyOn && Date.now() - s.since > 8000 && <p className="strip note"><Icon name="note" />Only apps you point at 127.0.0.1:{s.port} use it. {config.systemProxy ? "LaneFuse can't set the proxy on this desktop by itself, so enter it in your system's network settings." : "You turned off the system proxy in Settings."}</p>}
     </section>
   );
 }
@@ -100,6 +100,7 @@ export function Fuse() {
         {!s.links.length && <p className="strip warn"><Icon name="warn" />No internet connection found. Plug in a cable, join a Wi-Fi network or connect a phone over USB.</p>}
         {s.links.length === 1 && <p className="strip note"><Icon name="note" /><span><b>You have one link: {s.links[0].name}.</b> Add a second one to combine them: join a Wi-Fi network, plug in a cable, or connect your phone and turn on USB tethering.</span></p>}
         {twins && twins.length > 1 && <p className="strip warn"><Icon name="warn" /><span><b>{twins.join(" and ")} share one internet line.</b> They reach the internet through the same provider connection, so their speeds don't add up. For more speed, use a second line, such as your phone.</span></p>}
+        {s.vpn && <p className="strip warn"><Icon name="warn" /><span><b>Your VPN is on ({s.vpn}).</b> What LaneFuse combines goes around the VPN, straight to the internet. Keep LaneFuse off while you need the VPN.</span></p>}
         <div className="modes"><Choice label="How to share connections" value={config.mode} set={(mode) => save({ mode })} items={MODES} /><p>{ABOUT[config.mode]}</p></div>
         {s.links.length > 0 && <table className="links"><thead><tr><th>Link</th><th>Answer time</th><th className="num">Now</th><th className="num">Since start</th><th className="cap">Data used</th><th>Use it</th><th><span className="hide">On or off</span></th></tr></thead><tbody>{s.links.map((l) => <LinkRow key={l.id} l={l} />)}</tbody></table>}
         <Bands past={past} links={s.links} />

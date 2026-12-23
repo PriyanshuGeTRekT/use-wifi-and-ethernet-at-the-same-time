@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Real tests on Linux with GNOME's proxy settings, in a session of their own.
 set -euo pipefail
-CLI=$PWD/$1; APP=$PWD/$2; mkdir -p "$3" home; export LANEFUSE_HOME=$PWD/home OUT=$PWD/$3 CLI APP
+CLI=$PWD/$1; APP=$PWD/$2; mkdir -p "$3" home; export LANEFUSE_HOME=$PWD/home OUT=$PWD/$3 IMAGE=$(realpath $4) CLI APP
 echo "== links"; "$CLI" links
 export XDG_CONFIG_HOME=$PWD/home/config XDG_CURRENT_DESKTOP=GNOME; mkdir -p "$XDG_CONFIG_HOME"
 dbus-run-session -- bash -euo pipefail -c '
@@ -16,7 +16,16 @@ wait; [ "$(state)" = "$BEFORE" ] || fail "not put back"; echo "ok   put back aft
 "$CLI" run --system-proxy & P=$!; sleep 7; kill -9 $P; sleep 5; [ "$(state)" = "$BEFORE" ] || fail "not put back after a crash"; echo "ok   put back after a crash"
 echo "== the window"
 Xvfb :7 -screen 0 1280x860x24 & sleep 2; export DISPLAY=:7
-"$APP" & P=$!; sleep 18; kill -0 $P || fail "the app closed by itself"; import -window root "$OUT/linux.png"; kill $P
+"$APP" & P=$!; sleep 18; kill -0 $P || fail "the app closed by itself"; import -window root "$OUT/linux.png"; kill $P; sleep 3
+echo "== the AppImage"
+export HOME=$PWD/home/user APPIMAGE_EXTRACT_AND_RUN=1; mkdir -p "$HOME"; echo "{\"fuseOnStart\":true}" > "$LANEFUSE_HOME/settings.json"
+ENTRY=$HOME/.config/autostart/lanefuse-restore-proxy.desktop
+on() { "$IMAGE" & P=$!; for i in $(seq 40); do sleep 1; [ "$(gsettings get org.gnome.system.proxy.http port)" = 7799 ] && return; done; fail "the AppImage did not set the proxy"; }
+on; echo "ok   sets the proxy of the real desktop"
+grep -q "\"$IMAGE\" --restore-proxy-if-left" "$ENTRY" || { cat "$ENTRY"; fail "the login entry does not point at the AppImage"; }; echo "ok   the login entry points at the AppImage"
+A=$(pgrep -x lanefuse | head -1); kill -TERM "$A"; sleep 5; [ "$(state)" = "$BEFORE" ] || { state; fail "not put back at logout"; }; [ ! -e "$ENTRY" ] || fail "login entry left"; echo "ok   put back at logout"
+on; sleep 2; pkill -9 -x lanefuse; sleep 1; [ "$(gsettings get org.gnome.system.proxy.http port)" = 7799 ] || echo "note: the guard was faster"
+"$IMAGE" --restore-proxy-if-left; [ "$(state)" = "$BEFORE" ] || fail "the login entry did not put it back"; echo "ok   put back at the next login"
 '
 echo "== counting"
 "$CLI" apps --exact 20 --json > apps.json & sleep 5

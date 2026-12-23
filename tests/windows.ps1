@@ -33,6 +33,10 @@ if ($a.rx -lt $size -or $a.rx -gt $size * 1.05) { throw 'the count is off by mor
 '== blocking a program'
 Import-Module NetSecurity
 & $Cli block "$PWD\counted.exe"; .\counted.exe -s -m 6 -o NUL https://www.gstatic.com/generate_204; if ($LASTEXITCODE -eq 0) { throw 'still online after blocking' }; 'ok   blocked'
+$p = Start-Process $Cli 'run' -PassThru -NoNewWindow; Start-Sleep 8
+.\counted.exe -s -m 8 -o NUL -x socks5h://127.0.0.1:7799 https://www.gstatic.com/generate_204; if ($LASTEXITCODE -eq 0) { throw 'a blocked program gets out through LaneFuse' }; 'ok   blocked through LaneFuse as well'
+Check 'another program is not' (curl.exe -s -m 10 -o NUL -w '%{http_code}' -x socks5h://127.0.0.1:7799 https://www.gstatic.com/generate_204) '204'
+Stop-Process -Id $p.Id -Force
 & $Cli block "$PWD\counted.exe" --undo; Check 'online again' (.\counted.exe -s -m 10 -o NUL -w '%{http_code}' https://www.gstatic.com/generate_204) '204'
 
 '== safety'; & $Cli check
@@ -40,5 +44,16 @@ Import-Module NetSecurity
 $w = Start-Process $App -PassThru; Start-Sleep 15; if ($w.HasExited) { throw 'the app closed by itself' }
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-[System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size); $i.Save("$PWD\$Looks\windows.png"); Stop-Process -Id $w.Id
+[System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size); $i.Save("$PWD\$Looks\windows.png"); Stop-Process -Id $w.Id; Start-Sleep 2
+'== installing, and uninstalling while it is on'
+Set-ItemProperty $key ProxyEnable 1; $before = State
+Set-Content "$env:LANEFUSE_HOME\settings.json" '{"fuseOnStart":true}'
+Start-Process (Get-Item target\release\bundle\nsis\*-setup.exe).FullName '/S' -Wait
+$dir = "$env:LOCALAPPDATA\LaneFuse"; Check 'installed' (Test-Path "$dir\lanefuse.exe") $true
+Start-Process "$dir\lanefuse.exe" '--hidden'; Start-Sleep 12
+Check 'on after the start' (Get-ItemProperty $key).ProxyServer '127.0.0.1:7799'
+Start-Process "$dir\uninstall.exe" '/S' -Wait; Start-Sleep 8
+Check 'the program is gone' (Test-Path "$dir\lanefuse.exe") $false
+Check 'the old proxy is back' (State) $before
+Set-ItemProperty $key ProxyEnable 0
 '== all good'

@@ -204,6 +204,7 @@ LaneFuse itself connects to:
 | `speed.cloudflare.com` | Speed tests, and which provider each link uses |
 | `*.hetzner.com` test servers | Speed tests when Cloudflare is busy |
 | `www.cloudflare.com` | The check for swapped certificates |
+| Your network's own DNS server | The safety check asks it for two well-known names, to see if it answers honestly |
 | Cloudflare, Quad9 or AdGuard DNS | Only if you choose one of them |
 
 ## Build from source

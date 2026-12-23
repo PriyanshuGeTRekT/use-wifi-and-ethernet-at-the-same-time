@@ -1,6 +1,6 @@
 //! User settings, saved as one readable JSON file.
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, fs, path::PathBuf};
+use std::{collections::HashMap, fs, io::Write, path::PathBuf};
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -144,7 +144,10 @@ pub fn home() -> PathBuf {
 /// Write through a temporary file, so a crash never leaves half a file behind.
 pub fn save_json<T: Serialize>(name: &str, value: &T) -> anyhow::Result<()> {
     let (path, tmp) = (home().join(name), home().join(format!("{name}.tmp")));
-    fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
+    let mut f = fs::File::create(&tmp)?;
+    f.write_all(&serde_json::to_vec_pretty(value)?)?;
+    f.sync_all()?; // or a power cut could leave an empty file
+    drop(f);
     fs::rename(tmp, path)?;
     Ok(())
 }

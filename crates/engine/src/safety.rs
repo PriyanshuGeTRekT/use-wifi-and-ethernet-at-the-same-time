@@ -171,7 +171,7 @@ fn wifi_security(l: &LinkInfo) -> Option<String> {
 }
 #[cfg(target_os = "linux")]
 fn wifi_security(l: &LinkInfo) -> Option<String> {
-    let o = std::process::Command::new("nmcli").args(["-t", "-f", "ACTIVE,SECURITY", "dev", "wifi", "list", "ifname", &l.id, "--rescan", "no"]).output().ok()?;
+    let o = net::host("nmcli").args(["-t", "-f", "ACTIVE,SECURITY", "dev", "wifi", "list", "ifname", &l.id, "--rescan", "no"]).output().ok()?;
     String::from_utf8_lossy(&o.stdout).lines().find_map(|x| x.strip_prefix("yes:").map(|s| if s.is_empty() { "Open".into() } else { s.into() }))
 }
 
@@ -269,8 +269,7 @@ fn hijacked(text: &str) -> (usize, Vec<String>) {
     (n, bad)
 }
 fn hosts() -> Check {
-    let path = if cfg!(windows) { format!("{}\\System32\\drivers\\etc\\hosts", std::env::var("SystemRoot").unwrap_or("C:\\Windows".into())) } else { "/etc/hosts".into() };
-    let Ok(t) = std::fs::read(&path) else { return check("hosts", Verdict::Unknown, "Hosts file not readable", "The system did not let LaneFuse look at it.") };
+    let Ok(t) = std::fs::read(crate::dns::hosts_path()) else { return check("hosts", Verdict::Unknown, "Hosts file not readable", "The system did not let LaneFuse look at it.") };
     let (n, bad) = hijacked(&String::from_utf8_lossy(&t));
     if !bad.is_empty() {
         check("hosts", Verdict::Danger, "The hosts file redirects well-known sites", format!("{} points somewhere unusual. Malware does this to show fake pages. Remove the lines unless you added them.", bad[..bad.len().min(4)].join(", ")))
@@ -304,7 +303,7 @@ fn firewall() -> Check {
         }
         #[cfg(target_os = "linux")]
         {
-            let active = |s: &str| std::process::Command::new("systemctl").args(["is-active", s]).output().is_ok_and(|o| o.stdout.starts_with(b"active"));
+            let active = |s: &str| net::host("systemctl").args(["is-active", s]).output().is_ok_and(|o| o.stdout.starts_with(b"active"));
             Some(["ufw", "firewalld", "nftables"].iter().any(|s| active(s)))
         }
     };
@@ -345,18 +344,24 @@ fn strangers(w: &Watch) -> Check {
 pub fn firewall_block(path: &str, block: bool) -> anyhow::Result<()> {
     use windows::{
         core::{w, HSTRING, PCWSTR},
-        Win32::{Foundation::CloseHandle, System::Threading::*, UI::Shell::*, UI::WindowsAndMessaging::SW_HIDE},
+        Win32::{Foundation::CloseHandle, System::{SystemInformation::GetSystemDirectoryW, Threading::*}, UI::Shell::*, UI::WindowsAndMessaging::SW_HIDE},
     };
-    anyhow::ensure!(std::path::Path::new(path).is_file() && !path.contains('"') && !path.contains('%'), "This program's file could not be found.");
+    // Unblocking must also work for a program that was removed meanwhile.
+    anyhow::ensure!((!block || std::path::Path::new(path).is_file()) && !path.contains('"') && !path.contains('%'), "This program's file could not be found.");
     let name = format!("LaneFuse block {path}");
     let args = if block { format!("advfirewall firewall add rule name=\"{name}\" dir=out action=block program=\"{path}\" enable=yes") } else { format!("advfirewall firewall delete rule name=\"{name}\"") };
     let args = HSTRING::from(args);
     unsafe {
+        // The full path, so that no other netsh.exe can be started with administrator rights.
+        let mut dir = [0u16; 260];
+        let n = GetSystemDirectoryW(Some(&mut dir)) as usize;
+        anyhow::ensure!(n > 0 && n < dir.len(), "Windows did not say where its own programs are.");
+        let netsh = HSTRING::from(format!("{}\\netsh.exe", String::from_utf16_lossy(&dir[..n])));
         let mut i = SHELLEXECUTEINFOW {
             cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
             fMask: SEE_MASK_NOCLOSEPROCESS,
             lpVerb: w!("runas"),
-            lpFile: w!("netsh.exe"),
+            lpFile: PCWSTR(netsh.as_ptr()),
             lpParameters: PCWSTR(args.as_ptr()),
             nShow: SW_HIDE.0,
             ..Default::default()
@@ -376,8 +381,37 @@ pub fn firewall_block(_: &str, _: bool) -> anyhow::Result<()> {
 }
 
 /// Programs that LaneFuse has blocked in the Windows firewall. Reading this needs no permission.
-#[cfg(windows)]
 pub fn firewall_list() -> Vec<String> {
+    firewall_rules().iter().filter_map(|v| v.split('|').find_map(|f| f.strip_prefix("Name=LaneFuse block "))).map(str::to_string).collect()
+}
+/// Every program that a firewall rule keeps offline, whoever made the rule.
+pub fn walled() -> Vec<String> {
+    firewall_rules().iter().filter_map(|v| blocks(v)).collect()
+}
+/// The program of a rule that blocks everything it sends: "v2.33|Action=Block|Active=TRUE|Dir=Out|App=C:\\x.exe|Name=...|".
+/// Rules for certain addresses, ports or networks only are left to the firewall.
+fn blocks(v: &str) -> Option<String> {
+    let mut app = None;
+    let (mut block, mut active, mut out) = (false, false, false);
+    for (k, x) in v.split('|').filter_map(|f| f.split_once('=')) {
+        match k {
+            "Action" => block = x == "Block",
+            "Active" => active = x == "TRUE",
+            "Dir" => out = x == "Out",
+            "App" => app = Some(x),
+            "Name" | "Desc" | "EmbedCtxt" | "Edge" | "Defer" => {}
+            _ => return None,
+        }
+    }
+    let mut p = app.filter(|_| block && active && out)?.to_string();
+    for _ in 0..8 {
+        let Some((a, name, b)) = p.split_once('%').and_then(|(a, r)| r.split_once('%').map(|(n, b)| (a, n, b))) else { break };
+        p = format!("{a}{}{b}", std::env::var(name).unwrap_or_default());
+    }
+    Some(p)
+}
+#[cfg(windows)]
+fn firewall_rules() -> Vec<String> {
     use windows::{core::{w, PWSTR}, Win32::System::Registry::*};
     let mut out = vec![];
     unsafe {
@@ -396,14 +430,14 @@ pub fn firewall_list() -> Vec<String> {
                 break;
             }
             let v = String::from_utf16_lossy(&data[..(dl / 2) as usize]);
-            out.extend(v.split('|').find_map(|f| f.strip_prefix("Name=LaneFuse block ")).map(str::to_string));
+            out.push(v);
         }
         let _ = RegCloseKey(k);
     }
     out
 }
 #[cfg(not(windows))]
-pub fn firewall_list() -> Vec<String> {
+fn firewall_rules() -> Vec<String> {
     vec![]
 }
 
@@ -432,6 +466,15 @@ pub fn is_suspicious(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn firewall_rules_that_keep_a_program_offline() {
+        let ours = r"v2.33|Action=Block|Active=TRUE|Dir=Out|App=C:\tools\x.exe|Name=LaneFuse block C:\tools\x.exe|";
+        assert_eq!(blocks(ours).as_deref(), Some(r"C:\tools\x.exe"));
+        for other in ["Action=Allow|Active=TRUE|Dir=Out|App=C:\\x.exe|", "Action=Block|Active=FALSE|Dir=Out|App=C:\\x.exe|", "Action=Block|Active=TRUE|Dir=In|App=C:\\x.exe|", "Action=Block|Active=TRUE|Dir=Out|Protocol=17|App=C:\\x.exe|", "Action=Block|Active=TRUE|Dir=Out|Name=all|", ""] {
+            assert_eq!(blocks(other), None, "{other}");
+        }
+        assert_eq!(blocks("Action=Block|Active=TRUE|Dir=Out|App=%NOT_THERE%\\x.exe|100%").as_deref(), Some("\\x.exe"));
+    }
     #[test]
     fn hosts_file() {
         let t = "# comment\n127.0.0.1 localhost\n::1 localhost ip6-localhost\n0.0.0.0 ads.google.com\n192.168.1.9 nas.local # mine\n";

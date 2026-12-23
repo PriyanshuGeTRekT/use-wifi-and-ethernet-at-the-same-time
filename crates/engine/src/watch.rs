@@ -356,10 +356,12 @@ impl Watch {
         };
         // Both the system and the exact monitor can only miss bytes, never invent them, so the larger
         // figure is the better one. What went through LaneFuse is on top: the system books that on LaneFuse.
+        // Per program, not per link: the two don't always put the same bytes on the same link.
         for (id, links) in sum(&own.direct) {
-            for (l, n) in links {
-                let e = out.entry(id.clone()).or_default().entry(l).or_default();
-                *e = (e.0.max(n.0), e.1.max(n.1));
+            let all = |m: &BTreeMap<String, (u64, u64)>| m.values().map(|n| n.0 + n.1).sum::<u64>();
+            let e = out.entry(id).or_default();
+            if all(&links) > all(e) {
+                *e = links;
             }
         }
         out.remove(&me());
@@ -417,9 +419,11 @@ impl Watch {
             }
             l.system = Some((Instant::now(), now));
         }
-        let _ = looking;
         rate.retain(|_, r| r.0 + r.1 >= 1.0);
-        l.rate = rate;
+        // The count in the background doesn't ask the system, so its speeds would be too low to show.
+        if looking || cfg!(not(windows)) || self.exact_on() {
+            l.rate = rate;
+        }
         if l.saved.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
             l.saved = Some(Instant::now());
             self.save();
@@ -974,7 +978,7 @@ mod unix {
         out
     }
     fn run(cmd: &str, args: &[&str]) -> Option<String> {
-        Command::new(cmd).args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        crate::net::host(cmd).args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
     }
 
     /// ",bytes_in,bytes_out," then "Safari.412,1000,200,"

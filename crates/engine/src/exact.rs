@@ -118,10 +118,18 @@ mod win {
         p.p.LoggerNameOffset = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() as u32;
         p
     }
-    fn stop() {
+    /// Ends a session a crash left behind, found by its name.
+    fn stop_old() {
         let mut p = props();
         unsafe {
             let _ = ControlTraceW(CONTROLTRACE_HANDLE::default(), NAME, &mut p.p, EVENT_TRACE_CONTROL_STOP);
+        }
+    }
+    /// Ends our own session only. By name, it could hit the one of a helper that was started since.
+    fn stop(session: CONTROLTRACE_HANDLE) {
+        let mut p = props();
+        unsafe {
+            let _ = ControlTraceW(session, PCWSTR::null(), &mut p.p, EVENT_TRACE_CONTROL_STOP);
         }
     }
 
@@ -129,9 +137,10 @@ mod win {
     pub fn helper(port: u16, token: &str) -> Result<()> {
         let mut out = TcpStream::connect(("127.0.0.1", port))?;
         writeln!(out, "{token}")?;
-        stop(); // a session left over from a crash
+        stop_old();
+        let mut session = CONTROLTRACE_HANDLE::default();
         unsafe {
-            let (mut p, mut session) = (props(), CONTROLTRACE_HANDLE::default());
+            let mut p = props();
             let r = StartTraceW(&mut session, NAME, &mut p.p);
             if r.0 != 0 {
                 writeln!(out, "error {}", r.0)?;
@@ -139,17 +148,17 @@ mod win {
             }
             let r = EnableTraceEx2(session, &PROVIDER, EVENT_CONTROL_CODE_ENABLE_PROVIDER.0, TRACE_LEVEL_INFORMATION as u8, 0, 0, 0, None);
             if r.0 != 0 {
-                stop();
+                stop(session);
                 writeln!(out, "error {}", r.0)?;
                 bail!("EnableTrace: {}", r.0);
             }
-            std::thread::spawn(|| {
+            std::thread::spawn(move || {
                 let mut f = EVENT_TRACE_LOGFILEW { LoggerName: PWSTR(NAME.0 as *mut u16), ..Default::default() };
                 f.Anonymous1.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
                 f.Anonymous2.EventRecordCallback = Some(on_event);
                 let h = OpenTraceW(&mut f);
                 let _ = ProcessTrace(&[h], None, None);
-                stop();
+                stop(session);
                 std::process::exit(0);
             });
         }
@@ -173,7 +182,7 @@ mod win {
                 .collect();
             // LaneFuse has closed: stop counting and leave.
             if writeln!(out, "{}", serde_json::to_string(&flows)?).is_err() {
-                stop();
+                stop(session);
                 return Ok(());
             }
         }

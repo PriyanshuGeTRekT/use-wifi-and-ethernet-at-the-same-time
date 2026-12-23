@@ -56,7 +56,7 @@ jobs:
         run: sudo bash tests/two-links.sh target/release/lanefuse-cli
       - name: Real tests on Linux
         if: runner.os == 'Linux'
-        run: bash tests/linux.sh target/release/lanefuse-cli target/release/lanefuse looks
+        run: bash tests/linux.sh target/release/lanefuse-cli target/release/lanefuse looks target/release/bundle/appimage/*.AppImage
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "looks-${{ runner.os }}", path: looks, if-no-files-found: ignore }

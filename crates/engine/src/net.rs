@@ -56,6 +56,25 @@ pub fn udp(link: &LinkInfo, v6: bool) -> io::Result<UdpSocket> {
     UdpSocket::from_std(s.into())
 }
 
+/// A program of the system. An AppImage points libraries and settings at its own folder; the system's
+/// programs must not see that, or they fail or save to the wrong place.
+#[cfg(unix)]
+pub(crate) fn host(program: &str) -> std::process::Command {
+    let mut c = std::process::Command::new(program);
+    if let Some(dir) = std::env::var_os("APPDIR").map(|d| d.to_string_lossy().into_owned()).filter(|d| !d.is_empty()) {
+        for (k, v) in std::env::vars() {
+            if v.contains(&dir) {
+                let rest: Vec<&str> = v.split(':').filter(|p| !p.is_empty() && !p.starts_with(&dir)).collect();
+                if rest.is_empty() { c.env_remove(k) } else { c.env(k, rest.join(":")) };
+            }
+        }
+        for k in ["GIO_MODULE_DIR", "GIO_EXTRA_MODULES", "GSETTINGS_BACKEND", "GSETTINGS_SCHEMA_DIR", "LD_LIBRARY_PATH", "PYTHONHOME"] {
+            c.env_remove(k);
+        }
+    }
+    c
+}
+
 /// Addresses on the local network, which must never be sent out through another link.
 pub fn is_local(ip: IpAddr) -> bool {
     match ip {

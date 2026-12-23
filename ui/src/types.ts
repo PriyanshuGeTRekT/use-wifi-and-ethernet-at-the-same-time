@@ -9,7 +9,7 @@ export interface Link {
   rxRate: number; txRate: number; fusedRx: number; fusedTx: number; conns: number; used: number; capped: boolean; capacity: number;
   public: { ip: string; country: string; isp: string } | null;
 }
-export interface Status { at: number; fused: boolean; since: number; port: number; proxyOn: boolean; links: Link[]; open: number; blocked: number; sharedLine: string[][]; unseen: number; exact: boolean; downloads: number }
+export interface Status { at: number; fused: boolean; since: number; port: number; proxyOn: boolean; links: Link[]; open: number; blocked: number; sharedLine: string[][]; vpn: string | null; unseen: number; exact: boolean; downloads: number }
 export type Action = { type: "block" } | { type: "use"; link: string };
 export interface Rule { target: "app" | "site"; value: string; action: Action }
 export interface Config {

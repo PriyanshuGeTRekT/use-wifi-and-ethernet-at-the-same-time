@@ -93,7 +93,7 @@ if (q.get("view") === "split") downloads = [make(1, "linux-desktop-26.10-amd64.i
 
 const answers: Record<string, (a: Record<string, unknown>) => unknown> = {
   about: () => ({ version: "1.0.0", os: "windows", autostart: false, downloadDir: "C:\\Users\\you\\Downloads" }),
-  status: () => ({ at: Date.now(), fused, since: t0 - 47 * 60e3, port: 7799, proxyOn: fused, links: links(), open: fused ? 41 : 0, blocked: 128, sharedLine: q.get("shared") === null ? [] : [["eth", "wifi"]], unseen: alerts.filter((a) => !a.seen && a.level !== "info").length, exact, downloads: downloads.filter((d) => d.state.type === "running").length } satisfies T.Status),
+  status: () => ({ at: Date.now(), fused, since: t0 - 47 * 60e3, port: 7799, proxyOn: fused, links: links(), open: fused ? 41 : 0, blocked: 128, vpn: q.get("vpn"), sharedLine: q.get("shared") === null ? [] : [["eth", "wifi"]], unseen: alerts.filter((a) => !a.seen && a.level !== "info").length, exact, downloads: downloads.filter((d) => d.state.type === "running").length } satisfies T.Status),
   fuse: ({ on }) => { fused = on as boolean; say("fused", fused); },
   config: () => structuredClone(cfg),
   set_config: ({ config }) => { Object.assign(cfg, config); },

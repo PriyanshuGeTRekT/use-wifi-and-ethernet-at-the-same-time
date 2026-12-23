@@ -7,9 +7,9 @@ use crate::{
 use std::{
     collections::HashMap,
     io,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::{atomic::AtomicU64, atomic::Ordering::Relaxed, Arc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -24,9 +24,12 @@ fn bad(s: &str) -> io::Error {
 impl Engine {
     /// Opens the local port and, if asked to, points the system proxy at it.
     pub async fn fuse_on(self: &Arc<Self>) -> anyhow::Result<u16> {
+        let _turn = self.switching.lock().await;
         if self.running.lock().is_some() {
             return Ok(self.bound.load(Relaxed) as u16);
         }
+        let e = self.clone();
+        let _ = tokio::task::spawn_blocking(move || e.refresh_walls()).await;
         let cfg = self.config();
         let l = match TcpListener::bind((Ipv4Addr::LOCALHOST, cfg.port)).await {
             Ok(l) => l,
@@ -54,11 +57,14 @@ impl Engine {
             }
         });
         if cfg.system_proxy {
-            if let Err(e) = tokio::task::spawn_blocking(move || sysproxy::enable(port)).await? {
-                self.fuse_off().await;
-                return Err(e);
+            // Where LaneFuse can't set the proxy, the port still works for programs that are pointed at it.
+            match tokio::task::spawn_blocking(move || if sysproxy::available() { sysproxy::enable(port).map(|_| true) } else { Ok(false) }).await? {
+                Ok(set) => self.proxy_on.store(set, Relaxed),
+                Err(e) => {
+                    self.close_port();
+                    return Err(e);
+                }
             }
-            self.proxy_on.store(true, Relaxed);
         }
         tokio::spawn(self.clone().learn());
         Ok(port)
@@ -66,10 +72,19 @@ impl Engine {
 
     /// Puts the system proxy back first, so nothing is ever pointed at a closed port.
     /// Connections that are still busy may finish.
-    pub async fn fuse_off(&self) {
+    pub async fn fuse_off(self: &Arc<Self>) {
+        let _turn = self.switching.lock().await;
+        let e = self.clone();
+        let _ = tokio::task::spawn_blocking(move || e.let_go()).await;
+        self.close_port();
+    }
+    /// Puts the system proxy back if this LaneFuse set it. For the moment the program ends.
+    pub fn let_go(&self) {
         if self.proxy_on.swap(false, Relaxed) {
-            let _ = tokio::task::spawn_blocking(sysproxy::restore).await;
+            let _ = sysproxy::restore_of(self.bound.load(Relaxed) as u16);
         }
+    }
+    fn close_port(&self) {
         if let Some(s) = self.running.lock().take() {
             s.cancel();
         }
@@ -220,11 +235,7 @@ impl Engine {
         let (conn, order) = self.admit(app, host, port, false)?;
         // Printers, routers and other machines on the local network are not on "the internet":
         // the system knows best which adapter reaches them.
-        let near = match host.parse::<IpAddr>() {
-            Ok(ip) => net::is_local(ip),
-            Err(_) => !host.contains('.') || [".local", ".lan", ".home", ".internal", ".home.arpa"].iter().any(|s| host.ends_with(s)),
-        };
-        if near {
+        if near(host) {
             conn.link.lock().clear();
             let r = tokio::time::timeout(Duration::from_secs(8), TcpStream::connect((host, port))).await;
             return match r.unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into())) {
@@ -240,7 +251,7 @@ impl Engine {
             _ = conn.stop.cancelled() => Err(io::ErrorKind::ConnectionAborted.into()),
         };
         match r {
-            Ok((s, l)) => Ok((s, conn, Some(l))),
+            Ok((s, l)) => Ok((s, conn, l)),
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
                 self.finish(&conn, BLOCKED);
                 Err(Refused::Blocked)
@@ -261,13 +272,23 @@ impl Engine {
         let sending = copy(cr, uw, [&conn.tx, tx]);
         let receiving = copy(ur, cw, [&conn.rx, rx]);
         tokio::pin!(sending, receiving);
-        // Once one side is finished the other normally follows; don't keep a forgotten half open forever.
-        let rest = Duration::from_secs(600);
-        tokio::select! {
-            r = &mut sending => if r.is_ok() { let _ = tokio::time::timeout(rest, receiving).await; },
-            r = &mut receiving => if r.is_ok() { let _ = tokio::time::timeout(rest, sending).await; },
-            _ = conn.stop.cancelled() => {}
-            _ = alive.cancelled() => {}
+        let (mut sent, mut received) = (false, false);
+        let (mut quiet, mut was) = (0, 0);
+        let mut minute = tokio::time::interval(Duration::from_secs(60));
+        while !(sent && received) {
+            tokio::select! {
+                r = &mut sending, if !sent => { sent = true; if r.is_err() { break } }
+                r = &mut receiving, if !received => { received = true; if r.is_err() { break } }
+                _ = conn.stop.cancelled() => break,
+                _ = alive.cancelled() => break,
+                // Once one side is finished the other normally follows; don't keep a forgotten half open forever.
+                _ = minute.tick(), if sent || received => {
+                    let now = conn.rx.load(Relaxed) + conn.tx.load(Relaxed);
+                    quiet = if now == was { quiet + 1 } else { 0 };
+                    was = now;
+                    if quiet >= 10 { break }
+                }
+            }
         }
         self.finish(&conn, CLOSED);
     }
@@ -278,7 +299,9 @@ impl Engine {
         let local = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?);
         let port = local.local_addr()?.port().to_be_bytes();
         control.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, port[0], port[1]]).await?;
-        let mut flows: HashMap<(String, u16), Option<(Arc<UdpSocket>, SocketAddr, Arc<Conn>)>> = HashMap::new();
+        // A destination that failed is left alone for a moment instead of being asked with every packet.
+        let mut flows: HashMap<(String, u16), Result<Flow, Instant>> = HashMap::new();
+        let mut sweep = tokio::time::interval(Duration::from_secs(20));
         let ended = CancellationToken::new();
         let mut buf = vec![0u8; 65_536];
         let mut ctl = [0u8; 16];
@@ -287,6 +310,14 @@ impl Engine {
                 r = control.read(&mut ctl) => match r { Ok(0) | Err(_) => break, Ok(_) => continue },
                 // Windows reports "port unreachable" from an earlier packet here. It is not the end.
                 r = local.recv_from(&mut buf) => match r { Ok(x) => x, Err(_) => continue },
+                _ = sweep.tick() => {
+                    flows.retain(|_, f| match f {
+                        Ok((_, _, c)) if c.stop.is_cancelled() => { self.finish(c, CLOSED); false }
+                        Ok(_) => true,
+                        Err(until) => *until > Instant::now(),
+                    });
+                    continue;
+                }
             };
             // Fragments (third byte) are not supported, as in most SOCKS servers.
             if n < 10 || buf[2] != 0 {
@@ -294,21 +325,24 @@ impl Engine {
             }
             let Some((host, port, at)) = address(&buf[3..n]) else { continue };
             let key = (host, port);
-            if !flows.contains_key(&key) {
+            let ended_one = matches!(flows.get(&key), Some(Ok((_, _, c))) if c.stop.is_cancelled());
+            if ended_one {
+                if let Some(Ok((_, _, c))) = flows.remove(&key) {
+                    self.finish(&c, CLOSED);
+                }
+            }
+            if flows.get(&key).is_none_or(|f| matches!(f, Err(until) if *until < Instant::now())) {
                 if flows.len() > 512 {
-                    for (_, f) in flows.drain() {
-                        if let Some((_, _, c)) = f {
-                            c.stop.cancel();
-                        }
+                    for (_, _, c) in flows.drain().filter_map(|(_, f)| f.ok()) {
+                        c.stop.cancel();
+                        self.finish(&c, CLOSED);
                     }
                 }
                 let flow = self.udp_flow(&app, &key.0, key.1, &local, from, &ended).await;
-                flows.insert(key.clone(), flow);
+                flows.insert(key.clone(), flow.ok_or_else(|| Instant::now() + Duration::from_secs(5)));
             }
-            if let Some(Some((s, to, c))) = flows.get(&key) {
-                if c.stop.is_cancelled() {
-                    flows.remove(&key);
-                } else if let Ok(sent) = s.send_to(&buf[3 + at..n], *to).await {
+            if let Some(Ok((s, to, c))) = flows.get(&key) {
+                if let Ok(sent) = s.send_to(&buf[3 + at..n], *to).await {
                     c.tx.fetch_add(sent as u64, Relaxed);
                     if let Some(l) = self.link(&c.link.lock()) {
                         l.tx.fetch_add(sent as u64, Relaxed);
@@ -317,25 +351,28 @@ impl Engine {
             }
         }
         ended.cancel();
-        for (_, _, c) in flows.into_values().flatten() {
+        for (_, _, c) in flows.into_values().filter_map(Result::ok) {
             self.finish(&c, CLOSED);
         }
         Ok(())
     }
 
-    async fn udp_flow(&self, app: &App, host: &str, port: u16, local: &Arc<UdpSocket>, client: SocketAddr, ended: &CancellationToken) -> Option<(Arc<UdpSocket>, SocketAddr, Arc<Conn>)> {
+    async fn udp_flow(&self, app: &App, host: &str, port: u16, local: &Arc<UdpSocket>, client: SocketAddr, ended: &CancellationToken) -> Option<Flow> {
         let (conn, order) = self.admit(app.clone(), host, port, true).ok()?;
         let mode = self.config().dns;
         for id in &order {
             let Some(link) = self.link(id) else { continue };
             let info = link.info();
             let Ok(ips) = self.resolver.resolve(&info, mode, host).await else { continue };
-            let Some(ip) = ips.into_iter().find(|i| i.is_ipv4() || info.ip6.is_some()) else { continue };
-            let Ok(s) = net::udp(&info, ip.is_ipv6()) else { continue };
+            let Some(ip) = ips.into_iter().find(|i| i.is_ipv4() || info.ip6.is_some() || net::is_local(*i)) else { continue };
+            // The system knows best which adapter reaches the local network.
+            let near = net::is_local(ip);
+            let any: SocketAddr = if ip.is_ipv6() { (Ipv6Addr::UNSPECIFIED, 0).into() } else { (Ipv4Addr::UNSPECIFIED, 0).into() };
+            let Ok(s) = (if near { UdpSocket::bind(any).await } else { net::udp(&info, ip.is_ipv6()) }) else { continue };
             let s = Arc::new(s);
-            *conn.link.lock() = id.clone();
+            *conn.link.lock() = if near { String::new() } else { id.clone() };
             *conn.ip.lock() = Some(ip);
-            let (r, local, c, ended, alive) = (s.clone(), local.clone(), conn.clone(), ended.clone(), self.alive(&link));
+            let (r, local, c, ended, alive) = (s.clone(), local.clone(), conn.clone(), ended.clone(), if near { CancellationToken::new() } else { self.alive(&link) });
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 65_536 + 32];
                 loop {
@@ -351,7 +388,9 @@ impl Engine {
                         Err(_) => break,
                     };
                     c.rx.fetch_add(n as u64, Relaxed);
-                    link.rx.fetch_add(n as u64, Relaxed);
+                    if !near {
+                        link.rx.fetch_add(n as u64, Relaxed);
+                    }
                     let h = udp_header(from);
                     let at = 32 - h.len();
                     buf[at..32].copy_from_slice(&h);
@@ -363,6 +402,17 @@ impl Engine {
         }
         self.finish(&conn, FAILED);
         None
+    }
+}
+
+/// One UDP destination: our socket, its address and the entry in the list of connections.
+type Flow = (Arc<UdpSocket>, SocketAddr, Arc<Conn>);
+
+/// Names and addresses of the local network.
+fn near(host: &str) -> bool {
+    match host.parse::<IpAddr>() {
+        Ok(ip) => net::is_local(ip),
+        Err(_) => !host.contains('.') || [".local", ".lan", ".home", ".internal", ".home.arpa"].iter().any(|s| host.ends_with(s)),
     }
 }
 

@@ -105,6 +105,36 @@ fn provider(m: DnsMode) -> Option<(&'static str, [IpAddr; 2])> {
 
 type Key = (String, String);
 
+pub fn hosts_path() -> std::path::PathBuf {
+    if cfg!(windows) { format!("{}\\System32\\drivers\\etc\\hosts", std::env::var("SystemRoot").unwrap_or("C:\\Windows".into())).into() } else { "/etc/hosts".into() }
+}
+fn read_hosts(text: &str) -> HashMap<String, Vec<IpAddr>> {
+    let mut m: HashMap<String, Vec<IpAddr>> = HashMap::new();
+    for l in text.lines() {
+        let mut f = l.split('#').next().unwrap_or("").split_whitespace();
+        let Some(ip) = f.next().and_then(|i| i.parse::<IpAddr>().ok()) else { continue };
+        for name in f {
+            m.entry(name.trim_end_matches('.').to_ascii_lowercase()).or_default().push(ip);
+        }
+    }
+    m
+}
+/// What this computer's hosts file says about a name. People use it to block sites and to name their own servers.
+fn in_hosts(host: &str) -> Option<Vec<IpAddr>> {
+    type Known = (Option<Instant>, Option<std::time::SystemTime>, HashMap<String, Vec<IpAddr>>);
+    static KNOWN: std::sync::LazyLock<Mutex<Known>> = std::sync::LazyLock::new(Default::default);
+    let mut k = KNOWN.lock();
+    if k.0.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
+        k.0 = Some(Instant::now());
+        let changed = std::fs::metadata(hosts_path()).and_then(|m| m.modified()).ok();
+        if changed != k.1 {
+            k.1 = changed;
+            k.2 = std::fs::read(hosts_path()).map(|b| read_hosts(&String::from_utf8_lossy(&b))).unwrap_or_default();
+        }
+    }
+    k.2.get(&host.trim_end_matches('.').to_ascii_lowercase()).cloned()
+}
+
 #[derive(Default)]
 pub struct Resolver {
     cache: Mutex<HashMap<Key, (Instant, Vec<IpAddr>)>>,
@@ -165,7 +195,14 @@ impl Resolver {
         if let Ok(ip) = host.trim_matches(['[', ']']).parse() {
             return Ok(vec![ip]);
         }
-        let key = (link.id.clone(), host.to_ascii_lowercase());
+        if let Some(ips) = in_hosts(host) {
+            if ips.iter().all(|i| i.is_unspecified()) {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "blocked in the hosts file"));
+            }
+            return Ok(ips);
+        }
+        // The same adapter on another network may get other answers.
+        let key = (format!("{}{}{:?}", link.id, link.ip, link.gateway_mac), host.to_ascii_lowercase());
         if let Some((until, ips)) = self.cache.lock().get(&key) {
             if *until > Instant::now() {
                 return Ok(ips.clone());
@@ -179,7 +216,7 @@ impl Resolver {
                 }
             }
         }
-        let (ips, ttl) = match found {
+        let (mut ips, ttl) = match found {
             Ok(a) if !a.ips.is_empty() && a.ips.iter().all(|i| i.is_unspecified()) => {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "refused by the DNS filter"));
             }
@@ -200,6 +237,8 @@ impl Resolver {
                 (v4, 60)
             }
         };
+        // Only the hosts file may point a name at this computer itself. A website must not be able to.
+        ips.retain(|i| !i.is_loopback());
         if ips.is_empty() {
             return Err(io::Error::new(io::ErrorKind::NotFound, "no such name"));
         }
@@ -216,6 +255,13 @@ impl Resolver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hosts_file_names() {
+        let m = read_hosts("# mine\n127.0.0.1 localhost My.Test\n::1 localhost\n0.0.0.0 ads.example # no ads\nnonsense here\n");
+        assert_eq!(m["my.test"], [IpAddr::from([127, 0, 0, 1])]);
+        assert_eq!(m["localhost"].len(), 2);
+        assert!(m["ads.example"].iter().all(|i| i.is_unspecified()) && m.len() == 3);
+    }
     fn reply(code: u8, answers: &[(u16, &[u8])]) -> Vec<u8> {
         let mut m = question(7, "a.example.com", A).unwrap();
         m[2] = 0x81;

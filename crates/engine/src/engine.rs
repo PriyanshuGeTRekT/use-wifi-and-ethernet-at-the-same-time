@@ -2,7 +2,7 @@
 use crate::{
     apps::{self, App},
     balance::{self, Candidate},
-    config::{load_json, save_json, Action, Config, DnsMode, LinkPrefs, Rule, Target},
+    config::{load_json, save_json, Action, Config, DnsMode, LinkPrefs, Role, Rule, Target},
     dns::Resolver,
     geo,
     links::{self, LinkInfo},
@@ -84,6 +84,11 @@ impl LinkState {
     pub fn info(&self) -> LinkInfo {
         self.info.read().clone()
     }
+    /// Returns when the link goes down.
+    pub(crate) async fn gone(&self) {
+        let t = self.alive.lock().clone();
+        t.cancelled().await
+    }
     pub fn set_measured(&self, bytes_per_sec: f64) {
         *self.best_rx.lock() = bytes_per_sec;
         self.remember_speed();
@@ -162,6 +167,8 @@ pub struct Conn {
     rate: AtomicU64,
     pub state: AtomicU8,
     pub stop: CancellationToken,
+    /// A rule or a sign-in page chose the first link, so the others wait longer before they join in.
+    pinned: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -219,6 +226,8 @@ pub struct Snapshot {
     pub blocked: u64,
     /// Groups of links that reach the internet from the same public address, so they share one line.
     pub shared_line: Vec<Vec<String>>,
+    /// Name of a VPN that carries this computer's traffic. What LaneFuse combines goes around it.
+    pub vpn: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -252,6 +261,12 @@ pub struct Engine {
     usage: Mutex<Usage>,
     relayed: Mutex<HashMap<(App, String), (u64, u64)>>,
     told: Mutex<HashSet<String>>,
+    vpn: Mutex<Option<String>>,
+    /// Programs the system firewall keeps offline. It does not look at traffic inside this computer, so
+    /// without this list such a program could go online through LaneFuse.
+    walls: RwLock<HashSet<String>>,
+    /// Turning on and off one after the other, never at the same time.
+    pub(crate) switching: tokio::sync::Mutex<()>,
 }
 
 #[derive(Debug)]
@@ -304,6 +319,9 @@ impl Engine {
             usage: Mutex::new(load_json("usage.json").unwrap_or_default()),
             relayed: Default::default(),
             told: Default::default(),
+            vpn: Default::default(),
+            walls: Default::default(),
+            switching: Default::default(),
         })
     }
 
@@ -332,6 +350,22 @@ impl Engine {
         self.links().into_iter().filter(|l| c.prefs(&l.id()).enabled && !self.capped(&l.id(), &c)).collect()
     }
 
+    /// Links for one big job: the backup links only when nothing else works.
+    pub fn workers(&self) -> Vec<Arc<LinkState>> {
+        let c = self.config();
+        let (main, spare): (Vec<_>, Vec<_>) = self.enabled().into_iter().partition(|l| c.prefs(&l.id()).role == Role::Always);
+        if main.iter().any(|l| l.up.load(Relaxed)) || spare.is_empty() { main } else { spare }
+    }
+    /// Reads again which programs the system firewall keeps offline.
+    pub fn refresh_walls(&self) {
+        *self.walls.write() = crate::safety::walled().into_iter().map(|p| p.to_lowercase()).collect();
+    }
+    /// Writes the data use to disk. Also called when LaneFuse closes.
+    pub fn save(&self) {
+        let u = self.usage.lock().clone();
+        let _ = save_json("usage.json", &u);
+    }
+
     // ------------------------------------------------------------------ data caps
 
     pub fn used(&self, id: &str, period: &str) -> u64 {
@@ -356,7 +390,7 @@ impl Engine {
         self.links()
             .iter()
             .filter_map(|l| {
-                let i = l.info.read();
+                let i = l.info(); // a copy: `capacity` below reads the same lock again
                 let p = cfg.prefs(&i.id);
                 p.enabled.then(|| Candidate {
                     role: p.role,
@@ -377,7 +411,9 @@ impl Engine {
     pub(crate) fn admit(&self, app: App, host: &str, port: u16, udp: bool) -> Result<(Arc<Conn>, Vec<String>), Refused> {
         let cfg = self.config();
         let rule = find_rule(&cfg.rules, &app, host).map(|r| r.action.clone());
+        let walled = !app.path.is_empty() && self.walls.read().contains(&app.path.to_lowercase());
         let mut conns = self.conns.lock();
+        let mut pinned = false;
         let mut order = balance::order(cfg.mode, self.turn.fetch_add(1, Relaxed), &self.candidates(&cfg, &conns));
         let first = |id: &str, order: &mut Vec<String>| {
             if let Some(at) = order.iter().position(|x| x == id) {
@@ -385,8 +421,12 @@ impl Engine {
             }
         };
         match &rule {
-            Some(Action::Use(id)) => first(id, &mut order),
+            Some(Action::Use(id)) => {
+                first(id, &mut order);
+                pinned = order.first() == Some(id);
+            }
             None if cfg.steady_logins && balance::is_sensitive(host) => {
+                pinned = true;
                 let mut steady = self.steady.lock();
                 let site = balance::site(host);
                 match steady.get(&site).cloned() {
@@ -404,7 +444,7 @@ impl Engine {
             }
             _ => {}
         }
-        let blocked = rule == Some(Action::Block);
+        let blocked = walled || rule == Some(Action::Block);
         let conn = Arc::new(Conn {
             id: self.next.fetch_add(1, Relaxed),
             app,
@@ -421,6 +461,7 @@ impl Engine {
             rate: AtomicU64::new(0),
             state: AtomicU8::new(if blocked { BLOCKED } else { OPEN }),
             stop: CancellationToken::new(),
+            pinned,
         });
         if blocked {
             drop(conns);
@@ -474,14 +515,18 @@ impl Engine {
         }
     }
 
-    async fn dial_on(&self, id: &str, host: &str, port: u16, mode: DnsMode) -> io::Result<(TcpStream, Arc<LinkState>, IpAddr)> {
+    /// The link is `None` when the name turned out to be a machine on the local network.
+    async fn dial_on(&self, id: &str, host: &str, port: u16, mode: DnsMode) -> io::Result<(TcpStream, Option<Arc<LinkState>>, IpAddr)> {
         let link = self.link(id).ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "link is gone"))?;
         let info = link.info();
         let ips = self.resolver.resolve(&info, mode, host).await?;
         let mut last = io::Error::from(io::ErrorKind::NotFound);
-        for ip in ips.into_iter().filter(|i| i.is_ipv4() || info.ip6.is_some()).take(3) {
-            match net::connect(&info, SocketAddr::new(ip, port), Duration::from_secs(8)).await {
-                Ok(s) => return Ok((s, link, ip)),
+        for ip in ips.into_iter().filter(|i| i.is_ipv4() || info.ip6.is_some() || net::is_local(*i)).take(3) {
+            // The system knows best which adapter reaches the local network.
+            let (near, to, wait) = (net::is_local(ip), SocketAddr::new(ip, port), Duration::from_secs(8));
+            let r = if near { tokio::time::timeout(wait, TcpStream::connect(to)).await.unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into())) } else { net::connect(&info, to, wait).await };
+            match r {
+                Ok(s) => return Ok((s, (!near).then_some(link), ip)),
                 Err(e) => last = e,
             }
         }
@@ -489,10 +534,12 @@ impl Engine {
     }
 
     /// Connects through the first link that answers. A slow link gets company after 1.2 seconds, so a
-    /// dying connection costs a moment instead of a timeout.
-    pub(crate) async fn dial(&self, conn: &Conn, order: &[String]) -> io::Result<(TcpStream, Arc<LinkState>)> {
+    /// dying connection costs a moment instead of a timeout. A backup link, or any other link than the one a
+    /// rule asked for, has to wait longer.
+    pub(crate) async fn dial(&self, conn: &Conn, order: &[String]) -> io::Result<(TcpStream, Option<Arc<LinkState>>)> {
         use futures_util::{stream::FuturesUnordered, StreamExt};
-        let mode = self.cfg.read().dns;
+        let cfg = self.config();
+        let mode = cfg.dns;
         let mut tries = FuturesUnordered::new();
         let mut next = order.iter();
         let mut last = io::Error::new(io::ErrorKind::NotConnected, "no link is switched on");
@@ -502,10 +549,11 @@ impl Engine {
                 None if tries.is_empty() => return Err(last),
                 None => {}
             }
+            let patient = conn.pinned || next.as_slice().first().is_some_and(|id| cfg.prefs(id).role == Role::Backup);
             tokio::select! {
                 Some(r) = tries.next() => match r {
                     Ok((s, l, ip)) => {
-                        *conn.link.lock() = l.id();
+                        *conn.link.lock() = l.as_ref().map(|l| l.id()).unwrap_or_default();
                         *conn.ip.lock() = Some(ip);
                         return Ok((s, l));
                     }
@@ -516,7 +564,7 @@ impl Engine {
                     }
                     Err(e) => last = e,
                 },
-                _ = tokio::time::sleep(Duration::from_millis(1200)), if next.len() > 0 => {}
+                _ = tokio::time::sleep(Duration::from_millis(if patient { 6000 } else { 1200 })), if next.len() > 0 => {}
             }
         }
     }
@@ -545,8 +593,12 @@ impl Engine {
                     }
                 }
                 if n % 20 == 19 {
-                    let u = e.usage.lock().clone();
-                    let _ = tokio::task::spawn_blocking(move || save_json("usage.json", &u)).await;
+                    let e = e.clone();
+                    let _ = tokio::task::spawn_blocking(move || e.save()).await;
+                }
+                if n % 5 == 0 && e.running.lock().is_some() {
+                    let e = e.clone();
+                    let _ = tokio::task::spawn_blocking(move || e.refresh_walls()).await;
                 }
             }
         });
@@ -617,7 +669,8 @@ impl Engine {
     }
 
     pub async fn refresh_links(&self) {
-        let Ok(found) = tokio::task::spawn_blocking(links::discover).await else { return };
+        let Ok((found, vpn)) = tokio::task::spawn_blocking(links::discover_all).await else { return };
+        *self.vpn.lock() = vpn;
         let mut gone = vec![];
         let mut fresh = vec![];
         {
@@ -764,6 +817,7 @@ impl Engine {
             open: conns.len(),
             blocked: self.blocked.load(Relaxed),
             shared_line: by_ip.into_values().filter(|v| v.len() > 1).collect(),
+            vpn: self.vpn.lock().clone(),
             links,
         }
     }
@@ -816,7 +870,7 @@ fn counters(l: &LinkInfo) -> Option<(u64, u64)> {
     #[cfg(not(any(windows, target_os = "linux")))]
     {
         let n = sysinfo::Networks::new_with_refreshed_list().ok()?;
-        n.get(&l.id).map(|d| (d.total_received(), d.total_transmitted()))
+        n.get(std::ffi::OsStr::new(&l.id)).map(|d| (d.total_received(), d.total_transmitted()))
     }
 }
 

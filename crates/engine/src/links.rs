@@ -75,8 +75,32 @@ pub fn classify(t: InterfaceType, name: &str, detail: &str) -> Kind {
 
 /// Every adapter that is up and has a way out to the internet.
 pub fn discover() -> Vec<LinkInfo> {
-    let (virt, mut all): (Vec<_>, Vec<_>) = netdev::get_interfaces()
-        .into_iter()
+    discover_all().0
+}
+
+/// The address the system itself would send from. Nothing is sent to find out.
+fn own_choice() -> Option<IpAddr> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("1.1.1.1:53").ok()?;
+    Some(s.local_addr().ok()?.ip())
+}
+
+/// The links, and the name of the VPN that the system's own traffic goes through, if there is one.
+pub fn discover_all() -> (Vec<LinkInfo>, Option<String>) {
+    let adapters = netdev::get_interfaces();
+    let all = pick(&adapters);
+    let vpn = own_choice().filter(|ip| !all.iter().any(|l| l.ip == *ip)).and_then(|ip| {
+        let a = adapters.iter().find(|a| a.ipv4_addrs().iter().any(|x| *x == ip) && !a.is_loopback())?;
+        let name = a.friendly_name.clone().unwrap_or_else(|| a.name.clone());
+        // An ordinary adapter that is only just coming up is no VPN.
+        (is_virtual(&format!("{name} {}", a.name), a.description.as_deref().unwrap_or("")) || a.gateway.is_none()).then_some(name)
+    });
+    (all, vpn)
+}
+
+fn pick(adapters: &[netdev::Interface]) -> Vec<LinkInfo> {
+    let (virt, mut all): (Vec<_>, Vec<_>) = adapters
+        .iter()
         .filter(|i| i.is_up() && !i.is_loopback())
         .filter_map(|i| {
             let ip = i.ipv4_addrs().into_iter().find(|a| !a.is_link_local() && !a.is_unspecified())?;

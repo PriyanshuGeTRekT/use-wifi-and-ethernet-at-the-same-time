@@ -142,8 +142,14 @@ async fn safety_check(s: S<'_>) -> R<Vec<safety::Check>> {
     Ok(safety::run(&s.watch).await)
 }
 #[tauri::command]
-async fn firewall_block(path: String, block: bool) -> R<()> {
-    away(move || safety::firewall_block(&path, block).map_err(text)).await?
+async fn firewall_block(s: S<'_>, path: String, block: bool) -> R<()> {
+    let e = s.engine.clone();
+    away(move || {
+        safety::firewall_block(&path, block).map_err(text)?;
+        e.refresh_walls(); // LaneFuse keeps to it as well, right away
+        Ok(())
+    })
+    .await?
 }
 #[tauri::command]
 async fn firewall_list() -> R<Vec<String>> {
@@ -229,7 +235,20 @@ fn quit(app: &AppHandle) {
         s.engine.fuse_off().await; // puts the system proxy back
         s.watch.exact_stop();
         s.watch.save();
+        s.engine.save();
         app.exit(0);
+    });
+}
+
+/// Logging out and shutting down end programs with a signal.
+#[cfg(unix)]
+fn on_logout(app: &AppHandle) {
+    use tokio::signal::unix::{signal, SignalKind};
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let (Ok(mut term), Ok(mut hup), Ok(mut int)) = (signal(SignalKind::terminate()), signal(SignalKind::hangup()), signal(SignalKind::interrupt())) else { return };
+        tokio::select! { _ = term.recv() => {}, _ = hup.recv() => {}, _ = int.recv() => {} }
+        quit(&app);
     });
 }
 
@@ -286,10 +305,9 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
             // Only after the single-instance check: a second copy must not undo what the first one set.
-            if sysproxy::left_over() {
-                let _ = sysproxy::restore();
-            }
-            let engine = Engine::new(Config::load());
+            let cfg = Config::load();
+            sysproxy::tidy(cfg.port);
+            let engine = Engine::new(cfg);
             let watch = Watch::new(engine.clone());
             let h = app.handle().clone();
             *watch.on_alert.lock() = Some(Box::new(move |a| {
@@ -301,6 +319,8 @@ fn main() {
             app.manage(App { engine: engine.clone(), watch: watch.clone(), downloads: Default::default(), testing: Default::default(), tray: Default::default() });
             let h = app.handle().clone();
             tray(&h)?;
+            #[cfg(unix)]
+            on_logout(&h);
             tauri::async_runtime::spawn(async move {
                 engine.start();
                 watch.start();
@@ -335,8 +355,10 @@ fn main() {
             tauri::RunEvent::Reopen { .. } => show(app),
             // Shutdown and "Quit" from the Dock end here.
             tauri::RunEvent::Exit => {
-                let _ = sysproxy::restore();
-                app.state::<App>().watch.save();
+                let s: S = app.state();
+                s.engine.let_go();
+                s.watch.save();
+                s.engine.save();
             }
             _ => {}
         });
