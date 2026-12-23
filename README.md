@@ -7,7 +7,7 @@
 **Use Wi-Fi and Ethernet at the same time, or Wi-Fi and phone data, for faster internet.**<br>
 A free app for Windows, macOS and Linux that uses all your connections at once, and shows what every program sends and receives.
 
-**[Download](https://github.com/PriyanshuGeTRekT/use-wifi-and-ethernet-at-the-same-time/releases/latest)** · [FAQ](#faq) · [Report a bug](https://github.com/PriyanshuGeTRekT/use-wifi-and-ethernet-at-the-same-time/issues/new?template=bug_report.yml)
+**[Download](https://github.com/PriyanshuGeTRekT/use-wifi-and-ethernet-at-the-same-time/releases/latest)** · [Video guide](https://youtu.be/pzIuBsHKPsc) · [FAQ](#faq) · [Report a bug](https://github.com/PriyanshuGeTRekT/use-wifi-and-ethernet-at-the-same-time/issues/new?template=bug_report.yml)
 
 [![Latest release](https://img.shields.io/github/v/release/PriyanshuGeTRekT/use-wifi-and-ethernet-at-the-same-time?style=flat-square&color=3D8BFF)](https://github.com/PriyanshuGeTRekT/use-wifi-and-ethernet-at-the-same-time/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/PriyanshuGeTRekT/use-wifi-and-ethernet-at-the-same-time/total?style=flat-square&color=3D8BFF)](https://github.com/PriyanshuGeTRekT/use-wifi-and-ethernet-at-the-same-time/releases)
@@ -53,7 +53,7 @@ Measured on one Windows 11 PC with a 200 Mbps Ethernet line and a 100 Mbps Wi-Fi
 | Many downloads at once (6 s, two rounds) | 262 and 200 Mbps | 103 and 102 Mbps | **359 and 359 Mbps** |
 | One 782 MB file, two rounds | 31.8 and 30.0 s | not measured | **20.6 and 21.2 s** (Split download) |
 
-So here it was about 40 to 80% faster than the better line, not double. You get close to double only when both lines are about equally fast. Small files gain nothing, because they are done before a second link can help.
+So here it was about 40 to 80% faster than the better line, not double. Results vary: two runs of the app's own speed test on this PC gave 1.07 and 1.44 times the better line. You get close to double only when both lines are about equally fast. Small files gain nothing, because they are done before a second link can help.
 
 **When it can't help:**
 
@@ -80,10 +80,16 @@ So here it was about 40 to 80% faster than the better line, not double. You get 
 
 ## Quick start
 
-1. **Connect both.** For example, plug in the Ethernet cable and also join a Wi-Fi network. For phone data, connect the phone by USB and turn on **USB tethering** (Android) or **Personal Hotspot** (iPhone).
+1. **Connect both.** For example, plug in the Ethernet cable and also join a Wi-Fi network. For phone data, connect the phone by USB and turn on **USB tethering** (Android) or **Personal Hotspot** (iPhone). On Windows, an iPhone also needs Apple's free **Apple Devices** app.
 2. **Open LaneFuse.** Each connection shows up as a coloured fibre.
 3. **Press the round button.** The fibres join, and your traffic uses all of them.
 4. **Run the speed test** to see what it gives you.
+
+## Watch the guide
+
+<a href="https://youtu.be/pzIuBsHKPsc"><img src="docs/video.jpg" width="560" alt="Watch the video guide: combine two internet connections"></a>
+
+[Full guide](https://youtu.be/pzIuBsHKPsc) (from 24 December 2026) · [30-second Short](https://youtube.com/shorts/lMy-jasZMvM) (from 25 December 2026) · [Step-by-step setup on Windows 11](https://youtu.be/cXclmtIqR6k) (from 26 December 2026)
 
 ## Screenshots
 
@@ -157,7 +163,7 @@ Add `--json` to `links`, `test`, `apps` or `check` for output that scripts can r
 
 - **On a real PC** (Windows 11, Ethernet and Wi-Fi from two providers): combining, the speeds above, Split download with checksums, rules, blocking a site, UDP, per-app counting, the safety checks, and getting the proxy setting back after the app was killed.
 - **On every change, automatically:** [two links of 80 and 40 Mbps on Linux](tests/two-links.sh) that must add up, survive losing one link in the middle of a download, and use it again when it returns. Both links are also unplugged and plugged in again during a download. The backup link, the data limit and the hosts file are checked there too. On [Windows](tests/windows.ps1), [macOS 15 on Intel](tests/mac.sh) and [Linux](tests/linux.sh): opening the window, setting the real system proxy and putting it back after a crash, and comparing the byte count with a download of known size. On Windows also the firewall block, the installer and the uninstaller.
-- **Not tested yet:** Windows 10, Macs with Apple silicon, a real Mac or Linux PC with two connections, two Wi-Fi adapters, a phone over USB, and Windows on ARM. Reports are welcome in [Discussions](https://github.com/PriyanshuGeTRekT/use-wifi-and-ethernet-at-the-same-time/discussions).
+- **Not tested yet:** Windows 10, Macs with Apple silicon, a real Mac or Linux PC with two connections, two Wi-Fi adapters, a phone over USB, a mobile modem, and Windows on ARM. Reports are welcome in [Discussions](https://github.com/PriyanshuGeTRekT/use-wifi-and-ethernet-at-the-same-time/discussions).
 
 ## FAQ
 
@@ -194,6 +200,7 @@ It is open source, needs no account and has no tracking. The proxy only accepts 
 - **An app doesn't use both links.** It may ignore the system proxy. If it has its own proxy setting, enter SOCKS5 `127.0.0.1`, port `7799`.
 - **"These links share one internet line".** Both go through the same router. Use a second line, such as your phone.
 - **A second network is missing.** Check that it has internet by itself. VPNs and virtual adapters are left out on purpose.
+- **Wi-Fi is gone after a restart.** Windows may leave Wi-Fi disconnected while the Ethernet cable is plugged in. Join the network again.
 - **The internet doesn't work after an unusual shutdown.** Start LaneFuse once, or run `lanefuse-cli restore-proxy`.
 
 ## Privacy
