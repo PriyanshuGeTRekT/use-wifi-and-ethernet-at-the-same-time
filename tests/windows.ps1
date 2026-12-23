@@ -42,6 +42,7 @@ Stop-Process -Id $p.Id -Force
 
 '== safety'; & $Cli check
 '== the window'
+(New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
 $w = Start-Process $App -PassThru; Start-Sleep 15; if ($w.HasExited) { throw 'the app closed by itself' }
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height

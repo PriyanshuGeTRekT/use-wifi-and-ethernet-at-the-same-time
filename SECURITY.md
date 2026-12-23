@@ -23,7 +23,8 @@ public, and you get credit in the release notes if you want it.
   watches for a crash, and a one-time login entry covers a power cut.
 - It runs with normal rights. Windows asks for permission in two cases: **Count exactly** (a helper that only reads network
   events) and **Block it** (one rule in the Windows firewall).
-- It doesn't decrypt anything. It sees where connections go and how much they carry, not what is inside.
+- It doesn't decrypt anything. It sees where connections go and how much they carry. For old unencrypted `http://` pages it
+  also reads the request header, because a proxy has to pass that on.
 - Its own HTTPS connections trust Mozilla's certificate list, not the computer's.
 
 Only download LaneFuse from this repository's [Releases page](https://github.com/PriyanshuGeTRekT/use-wifi-and-ethernet-at-the-same-time/releases). Each file has a build

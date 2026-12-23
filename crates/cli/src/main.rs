@@ -130,6 +130,9 @@ async fn main() -> Result<()> {
             e.start();
             let port = e.fuse_on().await?;
             println!("LaneFuse is on: SOCKS5 and HTTP proxy at 127.0.0.1:{port}. Press Ctrl+C to stop.");
+            if system_proxy && !e.snapshot().proxy_on {
+                println!("LaneFuse can't set the proxy on this desktop by itself. Enter this address in your system's network settings.");
+            }
             let end = async { match seconds { Some(s) => tokio::time::sleep(Duration::from_secs(s)).await, None => std::future::pending().await } };
             tokio::select! { _ = stopped() => {}, _ = end => {} }
             for l in e.snapshot().links {
@@ -154,8 +157,13 @@ async fn main() -> Result<()> {
         Cmd::Get { url, dir } => {
             e.start(); // notices a link that dies or reaches its data limit
             let d = split::start(&e, &url, &dir)?;
+            let quit = stopped();
+            tokio::pin!(quit);
             loop {
-                tokio::time::sleep(Duration::from_millis(500)).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+                    _ = &mut quit, if !d.stop.is_cancelled() => d.stop.cancel(),
+                }
                 let v = d.view();
                 match v.state {
                     split::State::Starting => {}
@@ -221,6 +229,7 @@ async fn main() -> Result<()> {
         }
         Cmd::RestoreProxy => {
             sysproxy::restore()?;
+            sysproxy::tidy(Config::load().port); // also when the saved setting is lost
             println!("Done.");
         }
     }

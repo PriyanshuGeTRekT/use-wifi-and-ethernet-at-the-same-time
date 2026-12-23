@@ -12,7 +12,7 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - **Combine**: a local proxy that spreads connections over Ethernet, Wi-Fi, phones and mobile modems, with four ways to share them, backup links and data limits.
 - **Split download**: one file over all links at once, with checksum.
 - **Speed test**: each link alone, then together, with the measured gain.
-- **Apps**: data use per program, publisher, addresses, companies and countries, with exact counting on request on Windows and one-click blocking in the Windows firewall. Programs the firewall blocks can't get out through LaneFuse either.
+- **Apps**: data use per program, publisher, addresses, companies and countries, with exact counting on request on Windows and one-click blocking in the Windows firewall. Programs that a firewall rule blocks completely can't get out through LaneFuse either.
 - **Safety**: checks of your networks and computer, alerts, and a list of ports open to other devices.
 - **Rules** for programs and sites, and encrypted name lookups.
 - A command line tool for all of it.

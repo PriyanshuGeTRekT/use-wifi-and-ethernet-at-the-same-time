@@ -5,7 +5,7 @@ connections, two Wi-Fi adapters and phones over USB are especially useful, becau
 
 ## Build
 
-You need [Rust](https://rustup.rs) and [Node.js](https://nodejs.org) 20 or newer. On Linux, also the
+You need [Rust](https://rustup.rs) and [Node.js](https://nodejs.org) 22.12 or newer. On Linux, also the
 [Tauri packages](https://v2.tauri.app/start/prerequisites/).
 
 ```
@@ -32,7 +32,7 @@ Set `LANEFUSE_HOME` to an empty folder to keep test settings apart from your own
 
 ## Style
 
-- Run `cargo fmt` only on lines you change: long, dense lines are on purpose here.
+- Don't run `cargo fmt` on the whole project: long, dense lines are on purpose here. Format what you change by hand.
 - Keep the wording honest. If a number is a lower bound, say "at least". If combining doesn't help, say so.
 - No telemetry and no new servers to contact without a line in the README's Privacy table.
 - Every link keeps its colour, and a colour never stands alone: add a name or an icon.

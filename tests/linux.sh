@@ -24,7 +24,7 @@ on() { "$IMAGE" & P=$!; for i in $(seq 40); do sleep 1; [ "$(gsettings get org.g
 on; echo "ok   sets the proxy of the real desktop"
 grep -q "\"$IMAGE\" --restore-proxy-if-left" "$ENTRY" || { cat "$ENTRY"; fail "the login entry does not point at the AppImage"; }; echo "ok   the login entry points at the AppImage"
 A=$(pgrep -x lanefuse | head -1); kill -TERM "$A"; sleep 5; [ "$(state)" = "$BEFORE" ] || { state; fail "not put back at logout"; }; [ ! -e "$ENTRY" ] || fail "login entry left"; echo "ok   put back at logout"
-on; sleep 2; pkill -9 -x lanefuse; sleep 1; [ "$(gsettings get org.gnome.system.proxy.http port)" = 7799 ] || echo "note: the guard was faster"
+on; sleep 2; pkill -9 -x lanefuse; sleep 1; [ "$(gsettings get org.gnome.system.proxy.http port)" = 7799 ] || fail "it is back already, so this would test nothing"
 "$IMAGE" --restore-proxy-if-left; [ "$(state)" = "$BEFORE" ] || fail "the login entry did not put it back"; echo "ok   put back at the next login"
 '
 echo "== counting"

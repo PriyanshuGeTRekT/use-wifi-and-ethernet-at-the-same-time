@@ -18,5 +18,6 @@
 ### Good to know
 - You need two different internet lines. Ethernet and Wi-Fi from the same router share one line.
 - Programs that ignore the system proxy, such as many games, stay on your main link.
+- On Linux, LaneFuse sets the system proxy by itself on GNOME-based desktops. On KDE, Xfce and others, enter `127.0.0.1`, port `7799`.
 - The files aren't code-signed. On Windows, click **More info**, then **Run anyway**. On macOS, use **Open Anyway** in Privacy & Security.
-- Not tested yet on a real Mac or Linux PC with two connections, or with a phone over USB. Please tell us how it goes in [Discussions](https://github.com/PriyanshuGeTRekT/use-wifi-and-ethernet-at-the-same-time/discussions).
+- Not tested yet on Windows 10, on a real Mac or Linux PC with two connections, or with a phone over USB. Please tell us how it goes in [Discussions](https://github.com/PriyanshuGeTRekT/use-wifi-and-ethernet-at-the-same-time/discussions).

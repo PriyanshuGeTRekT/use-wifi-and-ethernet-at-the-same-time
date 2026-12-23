@@ -19,7 +19,7 @@ export function Rules() {
   const what = (r: Rule) => { if (r.action.type === "block") return <><Icon name="block" />Blocked</>; const id = r.action.link, l = status.links.find((x) => x.id === id); return <><Dot id={id} />Stays on {l?.name ?? "a link that is not connected"}</>; };
   return (
     <div className="page">
-      <Head title="Rules" sub="Keep a site or a program on one link, or block it. Rules work on everything that goes through LaneFuse." />
+      <Head title="Rules" sub="Keep a site or a program on one link, or block it. If that link doesn't answer, another one is used. Rules work on everything that goes through LaneFuse." />
       <form className="ask rule" onSubmit={add}>
         <select value={target} onChange={(e) => setTarget(e.target.value as "app")} aria-label="Kind"><option value="site">Site</option><option value="app">Program</option></select>
         <input name="value" placeholder={target === "site" ? "example.com" : os === "windows" ? "chrome.exe" : "firefox"} aria-label={target === "site" ? "Site" : "Program"} spellCheck={false} />

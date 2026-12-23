@@ -31,10 +31,18 @@ impl Engine {
         let e = self.clone();
         let _ = tokio::task::spawn_blocking(move || e.refresh_walls()).await;
         let cfg = self.config();
-        let l = match TcpListener::bind((Ipv4Addr::LOCALHOST, cfg.port)).await {
-            Ok(l) => l,
-            // Something else has the usual port. Any free one will do.
-            Err(_) => TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
+        let mut tries = 0;
+        let l = loop {
+            match TcpListener::bind((Ipv4Addr::LOCALHOST, cfg.port)).await {
+                Ok(l) => break l,
+                // Right after switching off, our own old port may need a moment to close.
+                Err(_) if tries < 10 => {
+                    tries += 1;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                // Something else has the usual port. Any free one will do.
+                Err(_) => break TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
+            }
         };
         let port = l.local_addr()?.port();
         let stop = CancellationToken::new();
@@ -81,7 +89,12 @@ impl Engine {
     /// Puts the system proxy back if this LaneFuse set it. For the moment the program ends.
     pub fn let_go(&self) {
         if self.proxy_on.swap(false, Relaxed) {
-            let _ = sysproxy::restore_of(self.bound.load(Relaxed) as u16);
+            for _ in 0..3 {
+                if sysproxy::restore_of(self.bound.load(Relaxed) as u16).is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
         }
     }
     fn close_port(&self) {
@@ -275,6 +288,7 @@ impl Engine {
         let (mut sent, mut received) = (false, false);
         let (mut quiet, mut was) = (0, 0);
         let mut minute = tokio::time::interval(Duration::from_secs(60));
+        minute.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay); // or a long connection would count them all at once
         while !(sent && received) {
             tokio::select! {
                 r = &mut sending, if !sent => { sent = true; if r.is_err() { break } }

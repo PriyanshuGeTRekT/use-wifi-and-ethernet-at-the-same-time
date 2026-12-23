@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, VecDeque},
     fs::{File, OpenOptions},
+    net::Ipv4Addr,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering::Relaxed},
@@ -166,6 +167,16 @@ fn write_at(f: &File, b: &[u8], at: u64) -> std::io::Result<()> {
     std::os::unix::fs::FileExt::write_all_at(f, b, at)
 }
 
+/// Windows would fill everything before the first far-away write with zeros, and all other writes would wait
+/// for that. A sparse file skips it.
+fn allow_gaps(_f: &File) {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::{Foundation::HANDLE, System::{Ioctl::FSCTL_SET_SPARSE, IO::DeviceIoControl}};
+        let _ = DeviceIoControl(HANDLE(std::os::windows::io::AsRawHandle::as_raw_handle(_f)), FSCTL_SET_SPARSE, None, 0, None, 0, None, None);
+    }
+}
+
 /// Marks the file as downloaded, so Windows checks it before it runs, like a browser would.
 fn mark_downloaded(_p: &Path, _url: &str) {
     #[cfg(windows)]
@@ -280,6 +291,21 @@ async fn fetch(j: &Job, c: &reqwest::Client, p: &Piece, count: &AtomicU64, link:
     Ok(())
 }
 
+/// Whoever is free next continues exactly where this one stopped, maybe on another link.
+/// Returns how far it got.
+fn give_back(j: &Job, p: &Piece) -> u64 {
+    let (pos, end) = {
+        let mut span = p.span.lock();
+        let was = *span;
+        span.1 = span.0; // no longer ours
+        was
+    };
+    if pos < end {
+        j.waiting.lock().push_front(Piece::new(pos, end, 1));
+    }
+    pos
+}
+
 /// One connection. It fetches pieces until the file is complete, because a piece of a link that dies
 /// needs someone to take it over. `stop` ends it early: the download was stopped, or its link reached its limit.
 async fn lane(j: Arc<Job>, l: Arc<LinkState>, c: reqwest::Client, count: Arc<AtomicU64>, stop: CancellationToken, first: Option<Arc<Piece>>, mut rate: u64, link: u8) {
@@ -304,18 +330,8 @@ async fn lane(j: Arc<Job>, l: Arc<LinkState>, c: reqwest::Client, count: Arc<Ato
             }
             Err(_) => {
                 rate /= 2;
-                let (pos, end) = {
-                    let mut span = p.span.lock();
-                    let was = *span;
-                    span.1 = span.0; // no longer ours
-                    was
-                };
                 // A connection that got something done is worth another try, however often it breaks.
-                misses = if pos > before { 1 } else { misses + 1 };
-                if pos < end {
-                    // Whoever is free next continues exactly where this one stopped, maybe on another link.
-                    j.waiting.lock().push_front(Piece::new(pos, end, 1));
-                }
+                misses = if give_back(&j, &p) > before { 1 } else { misses + 1 };
                 if stop.is_cancelled() {
                     return;
                 }
@@ -323,6 +339,16 @@ async fn lane(j: Arc<Job>, l: Arc<LinkState>, c: reqwest::Client, count: Arc<Ato
             }
         }
     }
+    if let Some(p) = first {
+        give_back(&j, &p); // stopped before it began
+    }
+}
+
+/// The connections of one link.
+struct Crew {
+    link: Arc<LinkState>,
+    ip: Ipv4Addr,
+    stop: CancellationToken,
 }
 
 pub fn start(e: &Arc<Engine>, url: &str, dir: &Path) -> Result<Arc<Download>> {
@@ -406,7 +432,7 @@ async fn run(e: &Arc<Engine>, d: &Arc<Download>, url: Url, dir: &Path) -> Result
     let file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
     let cleanup = scopeguard(&tmp);
     let meter = |total: &AtomicU64, last: &mut (Instant, BTreeMap<String, u64>, f64)| {
-        let s = last.0.elapsed().as_secs_f64();
+        let s = last.0.elapsed().as_secs_f64().max(0.001);
         let now: BTreeMap<String, u64> = d.counts.lock().iter().map(|(k, v)| (k.clone(), v.load(Relaxed))).collect();
         let mut v = d.view.lock();
         let mut sum = 0.0;
@@ -430,31 +456,60 @@ async fn run(e: &Arc<Engine>, d: &Arc<Download>, url: Url, dir: &Path) -> Result
         let mut r = r;
         let _ = tokio::time::timeout(Duration::from_secs(2), r.chunk()).await; // lets the first piece use this connection
         drop(r);
+        allow_gaps(&file);
         file.set_len(size)?;
         // One rate per connection, grouped by link. Small files don't need all of them.
         let lanes_each = LANES.min((size / (links.len() as u64 * SMALLEST)).max(1) as usize);
         let rates: Vec<u64> = states.iter().flat_map(|l| std::iter::repeat_n((l.capacity() / lanes_each as f64) as u64, lanes_each)).collect();
         let mut first: VecDeque<_> = cut(size, &rates).into();
         let j = Arc::new(Job { url: final_url.clone(), tag, file, waiting: Default::default(), active: Mutex::new(first.iter().cloned().collect()), total: AtomicU64::new(0), size, map: Mutex::new(vec![0; CELLS as usize]), broken: Default::default() });
-        d.view.lock().links = links.iter().map(|l| l.id.clone()).collect();
         let mut lanes = tokio::task::JoinSet::new();
-        let stops: Vec<CancellationToken> = links.iter().map(|_| d.stop.child_token()).collect();
-        for (n, ((_, c), l)) in clients.iter().zip(&links).enumerate() {
-            let count = Arc::new(AtomicU64::new(0));
-            d.counts.lock().insert(l.id.clone(), count.clone());
+        let mut crews: Vec<Crew> = vec![];
+        let mut hire = |lanes: &mut tokio::task::JoinSet<()>, l: &Arc<LinkState>, c: &reqwest::Client| {
+            let (id, stop) = (l.id(), d.stop.child_token());
+            // A link that comes back keeps its number, which is its colour in the picture of the file.
+            let n = {
+                let all = &mut d.view.lock().links;
+                all.iter().position(|x| *x == id).unwrap_or_else(|| {
+                    all.push(id.clone());
+                    all.len() - 1
+                })
+            };
+            let count = d.counts.lock().entry(id).or_default().clone();
             for _ in 0..lanes_each {
                 let p = first.pop_front();
-                let rate = p.as_ref().map_or(1, |p| p.rate.load(Relaxed));
-                lanes.spawn(lane(j.clone(), states[n].clone(), c.clone(), count.clone(), stops[n].clone(), p, rate, n as u8 + 1));
+                let rate = p.as_ref().map_or((l.capacity() / lanes_each as f64) as u64, |p| p.rate.load(Relaxed));
+                lanes.spawn(lane(j.clone(), l.clone(), c.clone(), count.clone(), stop.clone(), p, rate, n as u8 + 1));
             }
+            Crew { link: l.clone(), ip: l.info().ip, stop }
+        };
+        for ((_, c), l) in clients.iter().zip(&states) {
+            crews.push(hire(&mut lanes, l, c));
         }
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         let mut moved = (Instant::now(), 0);
         loop {
-            // A link that was switched off or reached its data limit leaves; the others do its part.
-            if stops.iter().any(|s| !s.is_cancelled()) {
-                let may: Vec<String> = e.enabled().iter().map(|l| l.id()).collect();
-                links.iter().zip(&stops).filter(|(l, _)| !may.contains(&l.id)).for_each(|(_, s)| s.cancel());
+            // A link that was unplugged, switched off or reached its data limit leaves, and the others do its
+            // part. One that comes back joins again, and a backup link steps in when no other works.
+            let may = e.workers();
+            crews.retain(|c| {
+                let stays = may.iter().any(|l| Arc::ptr_eq(l, &c.link)) && c.link.info().ip == c.ip;
+                if !stays {
+                    c.stop.cancel();
+                }
+                stays
+            });
+            for l in &may {
+                if !crews.iter().any(|c| Arc::ptr_eq(&c.link, l)) {
+                    if let Ok(c) = net::http(&l.info()).http1_only().build() {
+                        crews.push(hire(&mut lanes, l, &c));
+                    }
+                }
+            }
+            // Nobody works on it any more. If a link is only gone for a moment, wait for it.
+            let lost = || d.view.lock().links.iter().any(|id| e.link(id).is_none());
+            if lanes.is_empty() && (!crews.is_empty() || !lost()) {
+                break;
             }
             let now = j.total.load(Relaxed);
             if now != moved.1 {
@@ -462,7 +517,7 @@ async fn run(e: &Arc<Engine>, d: &Arc<Download>, url: Url, dir: &Path) -> Result
             } else if moved.0.elapsed() > Duration::from_secs(90) {
                 break; // nothing arrives on any link
             }
-            let done = tokio::select! { _ = tick.tick() => false, r = lanes.join_next() => r.is_none() || j.total.load(Relaxed) >= size };
+            let done = tokio::select! { _ = tick.tick() => false, Some(_) = lanes.join_next() => j.total.load(Relaxed) >= size };
             if done || last.0.elapsed() > Duration::from_millis(240) {
                 meter(&j.total, &mut last);
                 d.view.lock().map = j.map.lock().clone();
@@ -472,6 +527,8 @@ async fn run(e: &Arc<Engine>, d: &Arc<Download>, url: Url, dir: &Path) -> Result
             }
         }
         lanes.shutdown().await;
+        meter(&j.total, &mut last);
+        d.view.lock().map = j.map.lock().clone();
         if d.stop.is_cancelled() {
             bail!("stopped");
         }
@@ -479,7 +536,7 @@ async fn run(e: &Arc<Engine>, d: &Arc<Download>, url: Url, dir: &Path) -> Result
             bail!("The file could not be saved: {why}");
         }
         let all = j.total.load(Relaxed) == size;
-        ensure!(all || !stops.iter().all(|s| s.is_cancelled()), "Every link is switched off or has reached its data limit.");
+        ensure!(all || !e.enabled().is_empty() || e.links().is_empty(), "Every link is switched off or has reached its data limit.");
         ensure!(all, "The connection kept failing. {} of {} arrived.", crate::watch::human(j.total.load(Relaxed)), crate::watch::human(size));
         j.file.sync_all()?;
     } else {

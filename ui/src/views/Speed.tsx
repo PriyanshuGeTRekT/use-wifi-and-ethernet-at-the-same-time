@@ -28,7 +28,7 @@ export function Speed() {
       <Head title="Speed test" sub="Each link alone, then all of them at the same time.">
         <button type="button" className="btn main" disabled={!!live || !links.length} onClick={start}><Icon name="speed" />{live ? "Testing" : "Start test"}</button>
       </Head>
-      {!r && !live ? <Empty title="No test yet">The test shows what combining your links really gives you. It takes about {Math.max(20, links.length * 18 + 16)} seconds and uses data: up to a few hundred MB on fast links, at most 180 MB on a phone.</Empty> : <>
+      {!r && !live ? <Empty title="No test yet">The test shows what combining your links really gives you. It takes about {Math.max(20, links.length * 18 + 16)} seconds and uses data: often a few hundred MB for each link, more on very fast ones, and at most 240 MB on a USB phone or modem.</Empty> : <>
         <section className="proof">
           <div className="verdict">
             {live ? <><b className="figure">{Math.round(live.mbps)}<small>Mbps</small></b><p>{doing}</p><i className="meter"><i style={{ width: `${live.progress * 100}%` }} /></i></> : r && <>

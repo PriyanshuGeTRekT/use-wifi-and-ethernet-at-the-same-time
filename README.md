@@ -41,7 +41,7 @@ It also answers a second question: which program is using all that data, and whe
 - **Keeps going when a link fails.** New connections move to the links that still work, and come back when the link does.
 - **Every app's data, in the open.** What each program sent and received today or in the last 30 days, who signed it, and which companies and countries it talks to, on a map. Block a program with one click on Windows.
 - **Safety checks.** Is your Wi-Fi protected? Is someone posing as your router? Is something reading your encrypted traffic? Are ports open to other devices? Plus alerts for odd programs and large uploads.
-- **Rules and data limits.** Keep a program or a site on one link, block it, or stop using your phone after 20 GB.
+- **Rules and data limits.** Prefer one link for a program or a site, block it, or stop using your phone after 20 GB.
 - **Your settings come back.** LaneFuse puts your old proxy setting back when you turn it off, after a crash, and after a power cut.
 
 ## How much faster?
@@ -60,6 +60,7 @@ So here it was about 40 to 80% faster than the better line, not double. You get 
 - **Both links use the same router and the same line.** Ethernet and Wi-Fi from one router share one internet connection. LaneFuse notices this and tells you. You need a second line, and your phone's mobile data is the easiest one.
 - **One single connection.** A video call, a game or a normal browser download is one connection, and that can only travel over one link. Web pages, app stores, video and download managers open many. For one big file, use Split download.
 - **Programs that ignore the system proxy.** LaneFuse works as a local proxy, which browsers and most apps follow. Many games and some launchers don't, so they stay on your main link.
+- **Linux without GNOME.** LaneFuse can set the system proxy on GNOME, Cinnamon, Budgie, MATE and similar desktops. On KDE, Xfce and others, enter `127.0.0.1`, port `7799`, as the proxy yourself.
 
 ## Install
 
@@ -109,16 +110,16 @@ So here it was about 40 to 80% faster than the better line, not double. You get 
 
 | Mode | What it does |
 |---|---|
-| Fastest | New connections go to the link with the most room. LaneFuse measures each network for about a second the first time and keeps learning from real traffic. |
+| Fastest | New connections go to the link with the most room. LaneFuse measures each new network for about a second the first time (up to 40 MB, or 4 MB on a USB phone or modem) and keeps learning from real traffic. |
 | Take turns | Each link in turn. |
 | Quickest reply | Always the link that answers quickest. |
 | Backup only | Stays on your main link and switches when it fails. |
 
-Set a link to **Backup** to use it only when no other link works, or give it a daily or monthly data limit. Banks, payment and sign-in pages stay on one link, because some sites sign you out when your address changes. Printers and other devices in your home are always reached directly.
+Set a link to **Backup** to use it only when no other link works, or give it a daily or monthly data limit. If a site doesn't answer over your other links within a few seconds, the backup link is tried too. To keep a link out completely, switch it off. Banks, payment and sign-in pages stay on one link, because some sites sign you out when your address changes. Printers and other devices in your home are always reached directly.
 
 ### Apps
 
-On Windows, LaneFuse can read the system's own data count without extra rights. That count misses some traffic, so the app labels it "at least". **Count exactly** starts a small helper with administrator rights (one Windows prompt) that counts every byte per program and per address. On macOS and Linux, LaneFuse adds up what each connection reports while it runs.
+On Windows, LaneFuse can read the system's own data count without extra rights. That count misses some traffic, so the app labels it "at least". **Count exactly** starts a small helper with administrator rights (one Windows prompt) that counts every byte per program and per address. On macOS and Linux, LaneFuse adds up what each connection reports while it runs. On Linux that covers TCP only, so calls and HTTP/3 are missing there and the real figure can be higher.
 
 Names of countries and companies come from tables inside the app. Nothing is looked up online.
 
@@ -150,13 +151,13 @@ lanefuse-cli apps             data use per program
 lanefuse-cli check            the safety checks
 ```
 
-Add `--json` for output that scripts can read.
+Add `--json` to `links`, `test`, `apps` or `check` for output that scripts can read.
 
 ## What was tested
 
 - **On a real PC** (Windows 11, Ethernet and Wi-Fi from two providers): combining, the speeds above, Split download with checksums, rules, blocking a site, UDP, per-app counting, the safety checks, and getting the proxy setting back after the app was killed.
-- **On every change, automatically:** [two links of 80 and 40 Mbps on Linux](tests/two-links.sh) that must add up, survive losing one link in the middle of a download, and use it again when it returns. On [Windows](tests/windows.ps1), [macOS](tests/mac.sh) and [Linux](tests/linux.sh): setting the real system proxy and putting it back after a crash, and comparing the byte count with a download of known size.
-- **Not tested yet:** a real Mac or Linux PC with two connections, two Wi-Fi adapters, a phone over USB, and Windows on ARM. Reports are welcome in [Discussions](https://github.com/PriyanshuGeTRekT/use-wifi-and-ethernet-at-the-same-time/discussions).
+- **On every change, automatically:** [two links of 80 and 40 Mbps on Linux](tests/two-links.sh) that must add up, survive losing one link in the middle of a download, and use it again when it returns. Both links are also unplugged and plugged in again during a download. On [Windows](tests/windows.ps1), [macOS](tests/mac.sh) and [Linux](tests/linux.sh): setting the real system proxy and putting it back after a crash, and comparing the byte count with a download of known size.
+- **Not tested yet:** Windows 10, a real Mac or Linux PC with two connections, two Wi-Fi adapters, a phone over USB, and Windows on ARM. Reports are welcome in [Discussions](https://github.com/PriyanshuGeTRekT/use-wifi-and-ethernet-at-the-same-time/discussions).
 
 ## FAQ
 
@@ -185,11 +186,11 @@ No. Your traffic goes straight to its destination, and websites see the normal a
 Not at the same time. LaneFuse sends connections straight out through your real networks, so they would go around the VPN. It warns you when it sees one. Keep LaneFuse off while you need the VPN.
 
 **Is it safe?**
-It is open source, needs no account and has no tracking. The proxy only accepts programs on your own computer. Programs you blocked in the Windows firewall stay blocked, because LaneFuse checks those rules too.
+It is open source, needs no account and has no tracking. The proxy only accepts programs on your own computer. A program that a Windows firewall rule blocks completely stays blocked. Narrower rules (for some ports, addresses or networks) and company policies don't apply to traffic through LaneFuse.
 
 ## Troubleshooting
 
-- **A site signs me out or behaves oddly.** Add a rule that keeps the site on one link (**Rules**).
+- **A site signs me out or behaves oddly.** Add a rule that sends the site over one link (**Rules**). Another link is used only if that one doesn't answer.
 - **An app doesn't use both links.** It may ignore the system proxy. If it has its own proxy setting, enter SOCKS5 `127.0.0.1`, port `7799`.
 - **"These links share one internet line".** Both go through the same router. Use a second line, such as your phone.
 - **A second network is missing.** Check that it has internet by itself. VPNs and virtual adapters are left out on purpose.
@@ -207,12 +208,12 @@ LaneFuse itself connects to:
 | `speed.cloudflare.com` | Speed tests, and which provider each link uses |
 | `*.hetzner.com` test servers | Speed tests when Cloudflare is busy |
 | `www.cloudflare.com` | The check for swapped certificates |
-| Your network's own DNS server | The safety check asks it for two well-known names, to see if it answers honestly |
+| Your networks' own DNS servers | Names of the sites you open through LaneFuse, unless you choose encrypted lookups. The safety check also asks for two well-known names and a made-up one (`lanefuse-` and random letters), to see if they answer honestly |
 | Cloudflare, Quad9 or AdGuard DNS | Only if you choose one of them |
 
 ## Build from source
 
-You need [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 20 or newer, and on Linux the [Tauri packages](https://v2.tauri.app/start/prerequisites/).
+You need [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 22.12 or newer, and on Linux the [Tauri packages](https://v2.tauri.app/start/prerequisites/).
 
 ```
 git clone https://github.com/PriyanshuGeTRekT/use-wifi-and-ethernet-at-the-same-time.git

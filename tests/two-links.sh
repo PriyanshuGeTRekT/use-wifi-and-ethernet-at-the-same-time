@@ -56,10 +56,10 @@ pc python3 "$HERE/server.py" 8099 1000 & sleep 1
 echo "ok"
 
 echo "== a backup link and a data limit"
-used() { grep -oE "$1 [0-9]+" "$TMP/get" | grep -oE '[0-9]+$' || echo 0; } # megabytes
+used() { tail -2 "$TMP/get" | grep -oE "$1 [0-9]+ MB" | grep -oE '[0-9]+' | tail -1 || echo 0; } # megabytes
 one() { mkdir -p "$TMP/h$1"; echo "{\"links\":{\"wlan0\":$2}}" > "$TMP/h$1/settings.json"; rm -f "$TMP/file.bin"; LANEFUSE_HOME=$TMP/h$1 pc "$CLI" get "http://$SERVER/file.bin" -d "$TMP" > "$TMP/get" 2>&1; tail -2 "$TMP/get"; [ "$(sha256sum < "$TMP/file.bin" | cut -d' ' -f1)" = "$HASH" ] || fail "the file is damaged"; }
-one 1 '{"role":"backup"}'; grep -q wlan0 <(tail -2 "$TMP/get") && fail "the backup link was used"
-one 2 '{"capBytes":6000000}'; W=$(tail -2 "$TMP/get" | grep -oE 'wlan0 [0-9]+' | grep -oE '[0-9]+$'); [ "$W" -ge 2 ] && [ "$W" -le 16 ] || fail "wlan0 moved $W MB with a limit of 6 MB"
+one 1 '{"role":"backup"}'; [ "$(used wlan0)" = 0 ] || fail "the backup link was used"
+one 2 '{"capBytes":6000000}'; W=$(used wlan0); [ "$W" -ge 2 ] && [ "$W" -le 16 ] || fail "wlan0 moved $W MB with a limit of 6 MB"
 
 echo "== a VPN is noticed"
 pc "$CLI" links | grep -q VPN && fail "a VPN where there is none"
@@ -77,4 +77,14 @@ echo "6 of 6 requests moved to the working link"
 net tc qdisc replace dev wlan0 root tbf rate 40mbit burst 64kb latency 40ms; sleep 10
 [ "$(for i in 1 2 3 4 5 6; do pc curl -s --max-time 5 --proxy $PROXY "http://$SERVER/ip"; echo; done | sort -u | wc -l)" = 2 ] || fail "the link did not come back into use"
 echo "and both are in use again after it came back"
+
+down() { for l in "$@"; do pc ip link set "$l" down; done; }
+up() { pc ip link set "$1" up; pc ip route add default via "$2.1" dev "$1" metric "$3"; }
+echo "== the backup link steps in when the main one is unplugged"
+(sleep 2; down eth0) & Q=$!; one 1 '{"role":"backup"}'; wait $Q; W=$(used wlan0); [ "$W" -ge 20 ] || fail "the backup link moved only $W MB"
+up eth0 10.31.1 100
+echo "== both links are unplugged for six seconds, then come back"
+(sleep 2; down eth0 wlan0; sleep 6; up eth0 10.31.1 100; up wlan0 10.31.2 200) & Q=$!; one 3 '{}'; wait $Q
+# Within two seconds wlan0 can't move more than 10 MB, so the rest came after it was back.
+W=$(used wlan0); [ "$W" -ge 12 ] || fail "wlan0 did not join again: $W MB"
 echo "== all good"

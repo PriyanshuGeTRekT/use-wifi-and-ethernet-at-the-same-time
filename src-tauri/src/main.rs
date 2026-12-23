@@ -233,6 +233,14 @@ fn quit(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let s: S = app.state();
         s.engine.fuse_off().await; // puts the system proxy back
+        // Unfinished downloads remove their file when they stop.
+        s.downloads.lock().iter().for_each(|d| d.stop.cancel());
+        for _ in 0..20 {
+            if !s.downloads.lock().iter().any(|d| matches!(d.view().state, split::State::Running | split::State::Starting)) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
         s.watch.exact_stop();
         s.watch.save();
         s.engine.save();

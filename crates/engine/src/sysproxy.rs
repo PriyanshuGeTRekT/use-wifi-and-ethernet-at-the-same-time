@@ -5,7 +5,7 @@
 //! process (`guard`) restores them if LaneFuse dies. And after a power cut, a one-time entry in the
 //! login items does it at the next login.
 use crate::config::{home, load_json, save_json};
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Duration};
 
@@ -43,7 +43,7 @@ pub fn enable(port: u16) -> Result<()> {
     // Settings that already point at LaneFuse are left over from a crash; the saved ones are the real ones.
     if left_over() {
         restore()?;
-    } else if os::points_at(port) {
+    } else if os::points_at(port)? {
         // Ours, but nothing says what was there before. Saving it as the old setting would keep it forever.
         os::off(port)?;
     }
@@ -70,11 +70,15 @@ const TIDY: &str = "--restore-proxy-if-left";
 
 /// This program. Inside an AppImage that is the AppImage itself: the folder it is unpacked to is gone later.
 fn me() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
     #[cfg(target_os = "linux")]
-    if let Some(a) = std::env::var_os("APPIMAGE") {
-        return Some(a.into());
+    if let (Some(image), Some(dir)) = (std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR")) {
+        // A terminal that is an AppImage itself hands these on to everything started in it.
+        if std::fs::canonicalize(dir).is_ok_and(|d| exe.starts_with(d)) {
+            return Some(image.into());
+        }
     }
-    std::env::current_exe().ok()
+    Some(exe)
 }
 
 /// Call this first in `main`. True: the program was only started for one of the jobs here and is done.
@@ -146,21 +150,25 @@ pub fn restore() -> Result<()> {
         return Ok(());
     }
     // If someone else changed the proxy meanwhile, theirs stays.
-    let r = match saved() {
-        Some(s) => os::put_back(&s.was, s.port),
+    let (port, r) = match saved() {
+        Some(s) => (s.port, os::put_back(&s.was, s.port)),
         // The file is damaged, so nobody knows the old setting. No proxy is better than a dead one.
-        None => os::off(crate::config::Config::load().port),
+        None => {
+            let port = crate::config::Config::load().port;
+            (port, os::off(port))
+        }
     };
     // If the old setting can't be put back, no proxy at all still beats a dead one.
-    let r = match (r, saved()) {
-        (Err(_), Some(s)) if os::points_at(s.port) => os::off(s.port),
-        (Err(_), Some(_)) => Ok(()),
-        (r, _) => r,
-    };
-    if r.is_ok() {
-        forget();
+    if r.is_err() && os::points_at(port)? {
+        os::off(port)?;
     }
-    r
+    // At the end of a session a system may say yes and save nothing. Then the saved file and the login entry
+    // must stay, so the next start can do it.
+    if os::points_at(port)? {
+        bail!("The system proxy still points at LaneFuse. Start LaneFuse once more, or switch the proxy off in your system's network settings.");
+    }
+    forget();
+    Ok(())
 }
 /// Like `restore`, but only if the LaneFuse on this port is the one that set the proxy.
 pub fn restore_of(port: u16) -> Result<()> {
@@ -178,7 +186,7 @@ pub fn tidy(usual: u16) {
         if saved().is_none_or(|s| dead(s.port)) {
             let _ = restore();
         }
-    } else if os::points_at(usual) && dead(usual) {
+    } else if os::points_at(usual).unwrap_or(false) && dead(usual) {
         // Another proxy program may have saved LaneFuse's address as "the old setting" and put that back.
         let _ = os::off(usual);
     }
@@ -206,8 +214,11 @@ pub fn guard(pid: u32) {
         std::thread::sleep(std::time::Duration::from_millis(700));
     }
     // A new LaneFuse may have started meanwhile and taken over.
-    if saved().is_some_and(|s| dead(s.port)) {
-        let _ = restore();
+    for _ in 0..5 {
+        if !saved().is_some_and(|s| dead(s.port)) || restore().is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(2));
     }
 }
 
@@ -224,14 +235,24 @@ mod os {
     fn key() -> HSTRING {
         std::env::var("LANEFUSE_PROXY_KEY").unwrap_or_else(|_| "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings".into()).into()
     }
-    fn get(name: PCWSTR, number: bool) -> Option<String> {
-        unsafe {
-            let mut buf = [0u16; 4096];
-            let mut n = std::mem::size_of_val(&buf) as u32;
-            let flag = if number { RRF_RT_REG_DWORD } else { RRF_RT_REG_SZ };
-            RegGetValueW(HKEY_CURRENT_USER, &key(), name, flag, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut n)).ok().ok()?;
-            Some(if number { (buf[0] as u32 | (buf[1] as u32) << 16).to_string() } else { String::from_utf16_lossy(&buf[..n as usize / 2]).trim_end_matches('\0').into() })
+    /// `None`: there is no such setting. Anything else that goes wrong is an error, or it would be lost.
+    fn read_one(name: PCWSTR, number: bool) -> Result<Option<String>> {
+        let flag = if number { RRF_RT_REG_DWORD } else { RRF_RT_REG_SZ };
+        let mut buf = vec![0u16; 4096];
+        loop {
+            let mut n = buf.len() as u32 * 2;
+            let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, &key(), name, flag, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut n)) };
+            match r.0 {
+                0 if number => return Ok(Some((buf[0] as u32 | (buf[1] as u32) << 16).to_string())),
+                0 => return Ok(Some(String::from_utf16_lossy(&buf[..n as usize / 2]).trim_end_matches('\0').into())),
+                2 => return Ok(None),
+                234 => buf = vec![0; n as usize / 2 + 64], // longer than expected
+                _ => return Err(anyhow!("Windows did not show its proxy setting (error {}).", r.0)),
+            }
         }
+    }
+    fn get(name: PCWSTR, number: bool) -> Option<String> {
+        read_one(name, number).ok().flatten()
     }
     fn set(name: PCWSTR, number: bool, value: Option<&str>) -> Result<()> {
         unsafe {
@@ -264,7 +285,7 @@ mod os {
         }
     }
     pub fn read() -> Result<Map> {
-        Ok(ALL.iter().map(|(w, n, d)| (n.to_string(), get(*w, *d))).collect())
+        ALL.iter().map(|(w, n, d)| Ok((n.to_string(), read_one(*w, *d)?))).collect()
     }
     pub fn write(m: &Map) -> Result<()> {
         for (w, n, d) in ALL {
@@ -281,14 +302,17 @@ mod os {
             ("AutoConfigURL".into(), None),
         ]))
     }
-    pub fn points_at(port: u16) -> bool {
-        get(w!("ProxyServer"), false).is_some_and(|s| s == format!("127.0.0.1:{port}"))
+    fn ours(port: u16) -> Result<bool> {
+        Ok(read_one(w!("ProxyServer"), false)?.is_some_and(|s| s == format!("127.0.0.1:{port}")))
+    }
+    pub fn points_at(port: u16) -> Result<bool> {
+        Ok(ours(port)? && read_one(w!("ProxyEnable"), true)?.is_some_and(|v| v != "0"))
     }
     pub fn put_back(was: &Map, port: u16) -> Result<()> {
-        if points_at(port) { write(was) } else { Ok(()) }
+        if ours(port)? { write(was) } else { Ok(()) }
     }
     pub fn off(port: u16) -> Result<()> {
-        if points_at(port) {
+        if ours(port)? {
             set(w!("ProxyEnable"), true, Some("0"))?;
             announce();
         }
@@ -363,16 +387,16 @@ mod os {
         }
         r
     }
-    fn ours(s: &str, k: &str, port: u16) -> bool {
-        one(s, k).is_ok_and(|v| v == format!("Yes\n127.0.0.1\n{port}"))
+    fn ours(s: &str, k: &str, port: u16) -> Result<bool> {
+        Ok(one(s, k)? == format!("Yes\n127.0.0.1\n{port}"))
     }
     pub fn put_back(was: &Map, port: u16) -> Result<()> {
-        put(was, |s, k| ours(s, k, port))
+        put(was, |s, k| ours(s, k, port).unwrap_or(false))
     }
     pub fn off(port: u16) -> Result<()> {
         for s in services()? {
             for k in KINDS {
-                if ours(&s, k, port) {
+                if ours(&s, k, port)? {
                     ns(&[&format!("-set{k}state"), &s, "off"])?;
                 }
             }
@@ -395,8 +419,15 @@ mod os {
     fn first() -> Option<String> {
         read().ok()?.into_values().flatten().find(|v| v.starts_with("Yes")).map(|v| v.split('\n').skip(1).collect::<Vec<_>>().join(":"))
     }
-    pub fn points_at(port: u16) -> bool {
-        services().is_ok_and(|all| all.iter().any(|s| KINDS.iter().any(|k| ours(s, k, port))))
+    pub fn points_at(port: u16) -> Result<bool> {
+        for s in services()? {
+            for k in KINDS {
+                if ours(&s, k, port)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
     pub fn describe() -> String {
         first().unwrap_or_default()
@@ -437,17 +468,20 @@ mod os {
         }
         write(&m)
     }
-    pub fn points_at(port: u16) -> bool {
-        gs(&["get", &format!("{P}.http"), "port"]).is_ok_and(|p| p == port.to_string()) && gs(&["get", P, "mode"]).is_ok_and(|m| m == "'manual'")
+    pub fn points_at(port: u16) -> Result<bool> {
+        let http = format!("{P}.http");
+        Ok(gs(&["get", &http, "port"])? == port.to_string() && gs(&["get", &http, "host"])? == "'127.0.0.1'" && gs(&["get", P, "mode"])? == "'manual'")
     }
     pub fn put_back(was: &Map, port: u16) -> Result<()> {
-        if points_at(port) { write(was) } else { Ok(()) }
+        if points_at(port)? { write(was) } else { Ok(()) }
     }
     pub fn off(port: u16) -> Result<()> {
-        if points_at(port) { gs(&["set", P, "mode", "'none'"]).map(|_| ()) } else { Ok(()) }
+        if points_at(port)? { gs(&["set", P, "mode", "'none'"]).map(|_| ()) } else { Ok(()) }
     }
+    /// Desktops whose programs follow this setting. KDE and others may have it installed without using it.
     pub fn available() -> bool {
-        gs(&["get", P, "mode"]).is_ok()
+        let desk = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_lowercase();
+        (desk.is_empty() || ["gnome", "unity", "cinnamon", "budgie", "pantheon", "deepin", "ukui", "mate"].iter().any(|d| desk.contains(d))) && gs(&["get", P, "mode"]).is_ok()
     }
     pub fn describe() -> String {
         match gs(&["get", P, "mode"]).as_deref() {
@@ -508,12 +542,19 @@ mod tests {
         os::write(&other).unwrap();
         enable(port).unwrap();
         tidy(7799);
-        assert!(left_over() && os::points_at(port));
+        assert!(left_over() && os::points_at(port).unwrap());
         restore_of(1).unwrap();
         assert!(left_over(), "that LaneFuse did not set it");
         drop(l);
         tidy(7799);
         assert_eq!((left_over(), os::read().unwrap()), (false, other.clone()));
+        // Company PCs can have very long lists of exceptions.
+        let long = "intranet.example;".repeat(600);
+        let company = m([Some("1"), Some("proxy.example:8080"), Some(&long), None]);
+        os::write(&company).unwrap();
+        enable(7799).unwrap();
+        restore().unwrap();
+        assert_eq!(os::read().unwrap(), company);
         // A damaged file: the old setting is lost, but the proxy must not stay on a dead port.
         enable(7799).unwrap();
         std::fs::write(home().join(SAVED), b"").unwrap();
