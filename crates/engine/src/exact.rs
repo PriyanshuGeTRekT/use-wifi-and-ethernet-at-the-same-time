@@ -61,6 +61,17 @@ fn parse(id: u16, d: &[u8]) -> Option<(Key, u64, u64)> {
     Some((Key { pid, local, remote, port, udp }, if sent { 0 } else { size }, if sent { size } else { 0 }))
 }
 
+/// The process number and file of a program that starts. The layout differs between Windows versions, but the
+/// number always comes first and the file is the only text that begins like this.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn started(id: u16, d: &[u8]) -> Option<(u32, String)> {
+    let pid = u32::from_le_bytes(d.get(..4)?.try_into().ok()?);
+    let head: Vec<u8> = "\\Device\\".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let at = (id == 1).then(|| d.windows(head.len()).position(|w| w == head)).flatten()?;
+    let text: Vec<u16> = d[at..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
+    Some((pid, String::from_utf16_lossy(&text)))
+}
+
 #[cfg(windows)]
 pub use win::{helper, launch};
 
@@ -78,6 +89,7 @@ mod win {
     use windows::{
         core::{w, GUID, HSTRING, PCWSTR, PWSTR},
         Win32::{
+            Storage::FileSystem::QueryDosDeviceW,
             System::Diagnostics::Etw::*,
             UI::{Shell::*, WindowsAndMessaging::SW_HIDE},
         },
@@ -85,7 +97,22 @@ mod win {
 
     const NAME: PCWSTR = w!("LaneFuse-Monitor");
     const PROVIDER: GUID = GUID::from_u128(0x7dd42a49_5329_4832_8dfd_43d979153a88);
+    /// Says which program starts, so that one that lives for half a second still gets its name.
+    const PROCESSES: GUID = GUID::from_u128(0x22fb2cd6_0e7b_422b_a0c7_2fad1fd0e716);
     static COUNTS: Mutex<Option<HashMap<Key, (u64, u64)>>> = Mutex::new(None);
+    static STARTED: Mutex<Option<HashMap<u32, String>>> = Mutex::new(None);
+
+    /// "\\Device\\HarddiskVolume3" -> "C:"
+    fn drives() -> Vec<(String, String)> {
+        ('A'..='Z')
+            .filter_map(|c| {
+                let (d, mut buf) = (HSTRING::from(format!("{c}:")), [0u16; 512]);
+                let n = unsafe { QueryDosDeviceW(&d, Some(&mut buf)) } as usize;
+                let first = buf[..n].split(|x| *x == 0).next().filter(|f| !f.is_empty())?;
+                Some((String::from_utf16_lossy(first) + "\\", format!("{c}:\\")))
+            })
+            .collect()
+    }
 
     unsafe extern "system" fn on_event(e: *mut EVENT_RECORD) {
         let e = &*e;
@@ -93,6 +120,17 @@ mod win {
             return;
         }
         let d = std::slice::from_raw_parts(e.UserData as *const u8, e.UserDataLength as usize);
+        if e.EventHeader.ProviderId == PROCESSES {
+            if let Some((pid, path)) = started(e.EventHeader.EventDescriptor.Id, d) {
+                let mut s = STARTED.lock();
+                let s = s.get_or_insert_default();
+                if s.len() > 20_000 {
+                    s.clear();
+                }
+                s.insert(pid, path);
+            }
+            return;
+        }
         if let Some((k, rx, tx)) = parse(e.EventHeader.EventDescriptor.Id, d) {
             let mut c = COUNTS.lock();
             let v = c.get_or_insert_default().entry(k).or_default();
@@ -152,6 +190,8 @@ mod win {
                 writeln!(out, "error {}", r.0)?;
                 bail!("EnableTrace: {}", r.0);
             }
+            // 0x10: only programs that start and end. Without it everything still works, with fewer names.
+            let _ = EnableTraceEx2(session, &PROCESSES, EVENT_CONTROL_CODE_ENABLE_PROVIDER.0, TRACE_LEVEL_INFORMATION as u8, 0x10, 0, 0, None);
             std::thread::spawn(move || {
                 let mut f = EVENT_TRACE_LOGFILEW { LoggerName: PWSTR(NAME.0 as *mut u16), ..Default::default() };
                 f.Anonymous1.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
@@ -163,6 +203,7 @@ mod win {
             });
         }
         let mut names: HashMap<u32, crate::apps::App> = HashMap::new();
+        let drives = drives();
         let mut n = 0u32;
         loop {
             std::thread::sleep(Duration::from_secs(1));
@@ -176,7 +217,11 @@ mod win {
                 .unwrap_or_default()
                 .into_iter()
                 .map(|(k, (rx, tx))| {
+                    let new = STARTED.lock().get_or_insert_default().get(&k.pid).map(|p| drives.iter().find_map(|(dev, dos)| p.strip_prefix(dev.as_str()).map(|r| format!("{dos}{r}"))).unwrap_or(p.clone()));
                     let a = names.entry(k.pid).or_insert_with(|| crate::apps::app(k.pid));
+                    if let Some(p) = new.filter(|p| *p != a.path) {
+                        *a = crate::apps::from_path(k.pid, p);
+                    }
                     Flow { path: a.path.clone(), name: a.name.clone(), local: k.local, remote: k.remote, port: k.port, udp: k.udp, rx, tx }
                 })
                 .collect();
@@ -237,6 +282,15 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reads_program_starts() {
+        let file: Vec<u8> = "\\Device\\HarddiskVolume3\\a b\\x.exe\0rest".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let e = [&77u32.to_le_bytes()[..], &[9; 41], &file].concat(); // an odd distance, as after a SID
+        assert_eq!(started(1, &e), Some((77, "\\Device\\HarddiskVolume3\\a b\\x.exe".into())));
+        assert_eq!(started(2, &e), None, "a program that ends");
+        assert_eq!(started(1, &[1, 0, 0]), None);
+        assert_eq!(started(1, &[1; 60]), None);
+    }
     #[test]
     fn reads_kernel_events() {
         let v4 = |a: [u8; 4], b: [u8; 4]| [&7u32.to_le_bytes()[..], &1500u32.to_le_bytes(), &a, &b, &443u16.to_be_bytes(), &51000u16.to_be_bytes(), &[0; 8]].concat();

@@ -181,8 +181,11 @@ No. Changing the interface metric only chooses which link is used. Bridging join
 **Is it a VPN?**
 No. Your traffic goes straight to its destination, and websites see the normal address of the link they were reached over. That also means LaneFuse can't speed up a single connection. Services such as Speedify can, by sending your traffic through their own servers.
 
+**Can I use it together with my VPN?**
+Not at the same time. LaneFuse sends connections straight out through your real networks, so they would go around the VPN. It warns you when it sees one. Keep LaneFuse off while you need the VPN.
+
 **Is it safe?**
-It is open source, needs no account and has no tracking. The proxy only accepts programs on your own computer.
+It is open source, needs no account and has no tracking. The proxy only accepts programs on your own computer. Programs you blocked in the Windows firewall stay blocked, because LaneFuse checks those rules too.
 
 ## Troubleshooting
 

@@ -179,7 +179,13 @@ async fn main() -> Result<()> {
                 #[cfg(windows)]
                 w.exact_start()?;
                 eprintln!("Counting for {s} seconds...");
-                tokio::time::sleep(Duration::from_secs(s)).await;
+                // Outside Windows every connection is asked again and again, because its figures end with it.
+                let end = std::time::Instant::now() + Duration::from_secs(s);
+                while std::time::Instant::now() < end {
+                    tokio::time::sleep(Duration::from_millis(if cfg!(windows) { 1000 } else { 850 })).await;
+                    #[cfg(not(windows))]
+                    w.apps(days);
+                }
             }
             let first = w.apps(days);
             tokio::time::sleep(Duration::from_millis(2500)).await;

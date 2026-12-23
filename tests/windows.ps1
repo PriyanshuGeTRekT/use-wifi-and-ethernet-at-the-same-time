@@ -28,6 +28,7 @@ $apps = & $Cli apps --exact 22 --json | Out-String | ConvertFrom-Json
 Check 'downloaded' (Receive-Job $get -Wait) "$size"
 $a = $apps | Where-Object file -eq 'counted.exe'
 "counted $($a.rx) bytes for a download of $size; $(@($a.peers).Count) addresses"
+if (-not $a) { $apps | Sort-Object rx -Descending | Select-Object -First 12 name, file, path, rx, tx | Format-Table | Out-String }
 if ($a.rx -lt $size -or $a.rx -gt $size * 1.05) { throw 'the count is off by more than 5%' }
 
 '== blocking a program'

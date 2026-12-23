@@ -92,6 +92,12 @@ fn file_name(path: &str) -> String {
     path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
 }
 
+/// A program known by its file only, because its process may be gone already.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn from_path(pid: u32, path: String) -> App {
+    App { pid, file: file_name(&path), name: about_name(&path), path }
+}
+
 /// Program behind a process id. Remembered for a while, because the same few programs ask all the time.
 pub fn app(pid: u32) -> App {
     static SEEN: LazyLock<Mutex<HashMap<u32, (Instant, App)>>> = LazyLock::new(Default::default);

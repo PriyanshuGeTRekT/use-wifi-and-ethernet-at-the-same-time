@@ -43,6 +43,9 @@ pub fn enable(port: u16) -> Result<()> {
     // Settings that already point at LaneFuse are left over from a crash; the saved ones are the real ones.
     if left_over() {
         restore()?;
+    } else if os::points_at(port) {
+        // Ours, but nothing says what was there before. Saving it as the old setting would keep it forever.
+        os::off(port)?;
     }
     let was = os::read()?;
     save_json(SAVED, &Saved { port, at: crate::engine::now_ms(), was: was.clone() })?;
@@ -493,6 +496,11 @@ mod tests {
         let stale = m([Some("1"), Some("127.0.0.1:9"), None, None]);
         os::write(&stale).unwrap();
         tidy(9);
+        assert_eq!(os::read().unwrap(), m([Some("0"), Some("127.0.0.1:9"), None, None]));
+        // The same when it is switched on: LaneFuse's own address is never kept as the old setting.
+        os::write(&stale).unwrap();
+        enable(9).unwrap();
+        restore().unwrap();
         assert_eq!(os::read().unwrap(), m([Some("0"), Some("127.0.0.1:9"), None, None]));
         // A running LaneFuse is left alone, one that is gone is cleaned up.
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

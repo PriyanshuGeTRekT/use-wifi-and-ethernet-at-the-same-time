@@ -29,7 +29,7 @@ on; sleep 2; pkill -9 -x lanefuse; sleep 1; [ "$(gsettings get org.gnome.system.
 '
 echo "== counting"
 "$CLI" apps --exact 20 --json > apps.json & sleep 5
-curl -s -o /dev/null --limit-rate 10M -r 0-49999999 https://dl.google.com/android/repository/android-ndk-r27c-windows.zip; wait
+curl -s -o /dev/null --limit-rate 5M -r 0-49999999 https://dl.google.com/android/repository/android-ndk-r27c-windows.zip; wait
 python3 - <<'P'
 import json
 a = [x for x in json.load(open("apps.json")) if x["file"] == "curl"]
