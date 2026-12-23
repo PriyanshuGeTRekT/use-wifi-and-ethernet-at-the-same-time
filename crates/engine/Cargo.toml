@@ -1,0 +1,43 @@
+[package]
+name = "lanefuse-engine"
+description = "Connection fusing, network monitoring and safety checks behind LaneFuse"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util = "0.7"
+socket2 = { version = "0.6", features = ["all"] }
+netdev = "0.48"
+netstat2 = "0.11"
+sysinfo = { version = "0.40", default-features = false, features = ["system", "network"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "prefer-post-quantum"] }
+webpki-roots = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "stream", "json"] }
+futures-util = "0.3"
+bytes = "1"
+rand = "0.9"
+parking_lot = "0.12"
+flate2 = "1"
+sha2 = "0.10"
+dirs = "6"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+  "Foundation", "Foundation_Collections", "Networking_Connectivity", "ApplicationModel", "Management_Deployment", "Storage", "Storage_Streams",
+  "Win32_Foundation", "Win32_Networking_WinSock", "Win32_Networking_WinInet",
+  "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WiFi",
+  "Win32_NetworkManagement_Dns", "Win32_Security", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip",
+  "Win32_Security_WinTrust", "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_SystemInformation",
+  "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi",
+  "Win32_System_WinRT", "Win32_System_Com", "Win32_System_Time", "Win32_System_Diagnostics_Etw",
+] }
+windows-future = "0.3"
+png = "0.18"

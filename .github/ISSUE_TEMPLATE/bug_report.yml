@@ -1,0 +1,49 @@
+name: Bug report
+description: Something in LaneFuse doesn't work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Issues are public:** replace your user name with `USERNAME`, and remove IP addresses,
+        network names and programs you don't want to show.
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Windows 11 24H2 / macOS 15.2 on M2 / Ubuntu 24.04
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: LaneFuse version
+      description: Shown in Settings, under About.
+      placeholder: 1.0.0
+    validations: { required: true }
+  - type: input
+    id: links
+    attributes:
+      label: Your connections
+      description: What kinds, and whether they come from the same router.
+      placeholder: Ethernet (fibre) and an Android phone over USB (5G)
+    validations: { required: true }
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where
+      options: [Combine, Speed test, Split download, Apps, Safety, Rules, Settings, Command line, Install or start]
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Turned LaneFuse on
+        2. Opened ...
+    validations: { required: true }
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and what happened instead
+      description: Screenshots help.
+    validations: { required: true }

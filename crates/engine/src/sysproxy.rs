@@ -1,0 +1,374 @@
+//! Points the system proxy at LaneFuse and puts back exactly what was there before.
+//!
+//! A computer that keeps pointing at a LaneFuse that is gone has no internet in its browsers, so there
+//! are three safety nets. The old settings are saved to disk before anything changes. A second small
+//! process (`guard`) restores them if LaneFuse dies. And after a power cut, a one-time entry in the
+//! login items does it at the next login.
+use crate::config::{home, load_json, save_json};
+use anyhow::{anyhow, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+const SAVED: &str = "proxy-before.json";
+/// Sites that never go through the proxy.
+pub const BYPASS: &[&str] = &["localhost", "127.*", "10.*", "192.168.*", "172.16.*", "172.17.*", "172.18.*", "172.19.*", "172.2*", "172.30.*", "172.31.*", "169.254.*", "*.local"];
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Default)]
+pub struct Saved {
+    pub port: u16,
+    /// Setting name -> old value. `None`: it did not exist.
+    pub was: BTreeMap<String, Option<String>>,
+}
+
+pub fn enable(port: u16) -> Result<()> {
+    // Settings that already point at LaneFuse are left over from a crash; the saved ones are the real ones.
+    if load_json::<Saved>(SAVED).is_some() {
+        restore()?;
+    }
+    let was = os::read()?;
+    save_json(SAVED, &Saved { port, was })?;
+    at_login::set(true);
+    #[cfg(not(test))]
+    spawn_guard();
+    os::point(port)
+}
+
+/// Both programs (window and command line) answer to these; see `flags`.
+const GUARD: &str = "--proxy-guard";
+const RESTORE: &str = "--restore-proxy-now";
+
+/// Call this first in `main`. True: the program was only started for one of the jobs here and is done.
+pub fn flags() -> bool {
+    let a: Vec<String> = std::env::args().collect();
+    match (a.get(1).map(String::as_str), a.get(2).and_then(|p| p.parse().ok())) {
+        (Some(GUARD), Some(pid)) => guard(pid),
+        (Some(RESTORE), _) => {
+            let _ = restore();
+        }
+        _ => return false,
+    }
+    true
+}
+
+#[cfg(not(test))]
+fn spawn_guard() {
+    use std::process::{Command, Stdio};
+    let Ok(exe) = std::env::current_exe() else { return };
+    let mut c = Command::new(exe);
+    c.args([GUARD, &std::process::id().to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000 | 0x0000_0200); // no window, own group
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    let _ = c.spawn();
+}
+
+/// One entry in the login items that restores the proxy and is gone again after a normal end.
+mod at_login {
+    #[cfg(windows)]
+    pub fn set(on: bool) {
+        use windows::{core::{w, HSTRING}, Win32::System::Registry::*};
+        let key = HSTRING::from(std::env::var("LANEFUSE_PROXY_KEY").map(|k| k + "\\RunOnce").unwrap_or_else(|_| "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce".into()));
+        let name = w!("LaneFuseRestoreProxy");
+        unsafe {
+            if on {
+                let Ok(exe) = std::env::current_exe() else { return };
+                let v: Vec<u16> = format!("\"{}\" {}", exe.display(), super::RESTORE).encode_utf16().chain([0]).collect();
+                let _ = RegSetKeyValueW(HKEY_CURRENT_USER, &key, name, REG_SZ.0, Some(v.as_ptr() as *const _), v.len() as u32 * 2);
+            } else {
+                let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &key, name);
+            }
+        }
+    }
+    #[cfg(unix)]
+    pub fn set(on: bool) {
+        let Some(home) = dirs::home_dir() else { return };
+        let (file, text): (_, fn(&str) -> String) = if cfg!(target_os = "macos") {
+            (home.join("Library/LaunchAgents/io.github.priyanshugetrekt.lanefuse.restore.plist"), |exe| {
+                format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>io.github.priyanshugetrekt.lanefuse.restore</string><key>ProgramArguments</key><array><string>{}</string><string>{}</string></array><key>RunAtLoad</key><true/></dict></plist>\n", exe.replace('&', "&amp;").replace('<', "&lt;"), super::RESTORE)
+            })
+        } else {
+            (home.join(".config/autostart/lanefuse-restore-proxy.desktop"), |exe| format!("[Desktop Entry]\nType=Application\nName=LaneFuse: restore proxy\nExec=\"{exe}\" {}\nNoDisplay=true\n", super::RESTORE))
+        };
+        if on {
+            let Ok(exe) = std::env::current_exe() else { return };
+            let _ = std::fs::create_dir_all(file.parent().expect("has a folder"));
+            let _ = std::fs::write(file, text(&exe.to_string_lossy()));
+        } else {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
+pub fn restore() -> Result<()> {
+    let Some(s) = load_json::<Saved>(SAVED) else { return Ok(()) };
+    // If someone else changed the proxy meanwhile, theirs stays.
+    if os::points_at(s.port) {
+        os::write(&s.was)?;
+    }
+    std::fs::remove_file(home().join(SAVED))?;
+    at_login::set(false);
+    Ok(())
+}
+
+/// Something is still pointed at a LaneFuse that is gone.
+pub fn left_over() -> bool {
+    load_json::<Saved>(SAVED).is_some()
+}
+
+/// What the system proxy is set to, in words. Empty when there is none. Used by the safety check.
+pub fn describe() -> String {
+    os::describe()
+}
+
+/// Waits for the process `pid` to end, then restores the proxy if it didn't get to do so itself.
+pub fn guard(pid: u32) {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    let id = Pid::from_u32(pid);
+    let Ok(mut s) = System::new() else { return };
+    loop {
+        s.refresh_processes_specifics(ProcessesToUpdate::Some(&[id]), true, ProcessRefreshKind::nothing());
+        if s.process(id).is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(700));
+    }
+    // A new LaneFuse may have started meanwhile and taken over.
+    if load_json::<Saved>(SAVED).is_some_and(|s| std::net::TcpStream::connect(("127.0.0.1", s.port)).is_err()) {
+        let _ = restore();
+    }
+}
+
+#[cfg(windows)]
+mod os {
+    use super::*;
+    use windows::{
+        core::{w, HSTRING, PCWSTR},
+        Win32::{Networking::WinInet::*, System::Registry::*},
+    };
+    type Map = BTreeMap<String, Option<String>>;
+
+    /// Tests use their own key, so they never touch the real proxy.
+    fn key() -> HSTRING {
+        std::env::var("LANEFUSE_PROXY_KEY").unwrap_or_else(|_| "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings".into()).into()
+    }
+    fn get(name: PCWSTR, number: bool) -> Option<String> {
+        unsafe {
+            let mut buf = [0u16; 4096];
+            let mut n = std::mem::size_of_val(&buf) as u32;
+            let flag = if number { RRF_RT_REG_DWORD } else { RRF_RT_REG_SZ };
+            RegGetValueW(HKEY_CURRENT_USER, &key(), name, flag, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut n)).ok().ok()?;
+            Some(if number { (buf[0] as u32 | (buf[1] as u32) << 16).to_string() } else { String::from_utf16_lossy(&buf[..n as usize / 2]).trim_end_matches('\0').into() })
+        }
+    }
+    fn set(name: PCWSTR, number: bool, value: Option<&str>) -> Result<()> {
+        unsafe {
+            let r = match value {
+                None => {
+                    let r = RegDeleteKeyValueW(HKEY_CURRENT_USER, &key(), name);
+                    if r.0 == 2 { return Ok(()) } // was not there
+                    r
+                }
+                Some(v) if number => {
+                    let v: u32 = v.parse()?;
+                    RegSetKeyValueW(HKEY_CURRENT_USER, &key(), name, REG_DWORD.0, Some(&v as *const u32 as *const _), 4)
+                }
+                Some(v) => {
+                    let v: Vec<u16> = v.encode_utf16().chain([0]).collect();
+                    RegSetKeyValueW(HKEY_CURRENT_USER, &key(), name, REG_SZ.0, Some(v.as_ptr() as *const _), v.len() as u32 * 2)
+                }
+            };
+            r.ok().map_err(|e| anyhow!("Windows did not accept the proxy setting: {e}"))
+        }
+    }
+    const ALL: [(PCWSTR, &str, bool); 4] =
+        [(w!("ProxyEnable"), "ProxyEnable", true), (w!("ProxyServer"), "ProxyServer", false), (w!("ProxyOverride"), "ProxyOverride", false), (w!("AutoConfigURL"), "AutoConfigURL", false)];
+
+    /// Tells running programs to read the settings again.
+    fn announce() {
+        unsafe {
+            let _ = InternetSetOptionW(None, INTERNET_OPTION_SETTINGS_CHANGED, None, 0);
+            let _ = InternetSetOptionW(None, INTERNET_OPTION_REFRESH, None, 0);
+        }
+    }
+    pub fn read() -> Result<Map> {
+        Ok(ALL.iter().map(|(w, n, d)| (n.to_string(), get(*w, *d))).collect())
+    }
+    pub fn write(m: &Map) -> Result<()> {
+        for (w, n, d) in ALL {
+            set(w, d, m.get(n).and_then(|v| v.as_deref()))?;
+        }
+        announce();
+        Ok(())
+    }
+    pub fn point(port: u16) -> Result<()> {
+        write(&BTreeMap::from([
+            ("ProxyEnable".into(), Some("1".into())),
+            ("ProxyServer".into(), Some(format!("127.0.0.1:{port}"))),
+            ("ProxyOverride".into(), Some(BYPASS.iter().copied().chain(["<local>"]).collect::<Vec<_>>().join(";"))),
+            ("AutoConfigURL".into(), None),
+        ]))
+    }
+    pub fn points_at(port: u16) -> bool {
+        get(w!("ProxyServer"), false).is_some_and(|s| s == format!("127.0.0.1:{port}"))
+    }
+    pub fn describe() -> String {
+        let on = get(w!("ProxyEnable"), true).is_some_and(|v| v != "0");
+        match (get(w!("AutoConfigURL"), false).filter(|s| !s.is_empty()), get(w!("ProxyServer"), false).filter(|s| on && !s.is_empty())) {
+            (Some(a), _) => format!("a script at {a}"),
+            (_, Some(s)) => s,
+            _ => String::new(),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod os {
+    use super::*;
+    use std::process::Command;
+    type Map = BTreeMap<String, Option<String>>;
+    fn ns(args: &[&str]) -> Result<String> {
+        let o = Command::new("/usr/sbin/networksetup").args(args).output()?;
+        if !o.status.success() {
+            return Err(anyhow!("macOS did not accept the proxy setting: {}", String::from_utf8_lossy(&o.stdout).trim()));
+        }
+        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+    }
+    fn services() -> Result<Vec<String>> {
+        Ok(ns(&["-listallnetworkservices"])?.lines().skip(1).filter(|l| !l.starts_with('*') && !l.is_empty()).map(str::to_string).collect())
+    }
+    const KINDS: [&str; 3] = ["webproxy", "securewebproxy", "socksfirewallproxy"];
+    /// "Wi-Fi/webproxy" -> "Yes host port"
+    pub fn read() -> Result<Map> {
+        let mut m = Map::new();
+        for s in services()? {
+            for k in KINDS {
+                let t = ns(&[&format!("-get{k}"), &s])?;
+                let g = |n: &str| t.lines().find_map(|l| l.strip_prefix(n)).unwrap_or("").trim().to_string();
+                m.insert(format!("{s}/{k}"), Some(format!("{}\n{}\n{}", g("Enabled:"), g("Server:"), g("Port:"))));
+            }
+        }
+        Ok(m)
+    }
+    pub fn write(m: &Map) -> Result<()> {
+        for (key, v) in m {
+            let (Some((s, k)), Some(v)) = (key.rsplit_once('/'), v) else { continue };
+            let p: Vec<&str> = v.split('\n').collect();
+            let [on, host, port] = p[..] else { continue };
+            if !host.is_empty() {
+                ns(&[&format!("-set{k}"), s, host, port])?;
+            }
+            ns(&[&format!("-set{k}state"), s, if on == "Yes" { "on" } else { "off" }])?;
+        }
+        Ok(())
+    }
+    pub fn point(port: u16) -> Result<()> {
+        let p = port.to_string();
+        for s in services()? {
+            for k in KINDS {
+                ns(&[&format!("-set{k}"), &s, "127.0.0.1", &p])?;
+                ns(&[&format!("-set{k}state"), &s, "on"])?;
+            }
+        }
+        Ok(())
+    }
+    fn first() -> Option<String> {
+        read().ok()?.into_values().flatten().find(|v| v.starts_with("Yes")).map(|v| v.split('\n').skip(1).collect::<Vec<_>>().join(":"))
+    }
+    pub fn points_at(port: u16) -> bool {
+        first().is_some_and(|s| s == format!("127.0.0.1:{port}"))
+    }
+    pub fn describe() -> String {
+        first().unwrap_or_default()
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+mod os {
+    use super::*;
+    use std::process::Command;
+    type Map = BTreeMap<String, Option<String>>;
+    const P: &str = "org.gnome.system.proxy";
+    const ALL: [(&str, &str); 8] = [("", "mode"), ("", "ignore-hosts"), (".http", "host"), (".http", "port"), (".https", "host"), (".https", "port"), (".socks", "host"), (".socks", "port")];
+    fn gs(args: &[&str]) -> Result<String> {
+        let o = Command::new("gsettings").args(args).output().map_err(|_| anyhow!("LaneFuse can set the proxy by itself on GNOME-based desktops only. Set 127.0.0.1 as the proxy in your system settings instead."))?;
+        if !o.status.success() {
+            return Err(anyhow!("The desktop did not accept the proxy setting: {}", String::from_utf8_lossy(&o.stderr).trim()));
+        }
+        Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+    }
+    pub fn read() -> Result<Map> {
+        ALL.iter().map(|(s, k)| Ok((format!("{s}/{k}"), Some(gs(&["get", &format!("{P}{s}"), k])?)))).collect()
+    }
+    pub fn write(m: &Map) -> Result<()> {
+        // The mode goes last, so programs never see "manual" with half the values.
+        for (s, k) in ALL.iter().rev() {
+            if let Some(Some(v)) = m.get(&format!("{s}/{k}")) {
+                gs(&["set", &format!("{P}{s}"), k, v])?;
+            }
+        }
+        Ok(())
+    }
+    pub fn point(port: u16) -> Result<()> {
+        let ignore = "['localhost', '127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', '::1']";
+        let mut m = Map::from([("/mode".into(), Some("'manual'".into())), ("/ignore-hosts".into(), Some(ignore.into()))]);
+        for s in [".http", ".https", ".socks"] {
+            m.insert(format!("{s}/host"), Some("'127.0.0.1'".into()));
+            m.insert(format!("{s}/port"), Some(port.to_string()));
+        }
+        write(&m)
+    }
+    pub fn points_at(port: u16) -> bool {
+        gs(&["get", &format!("{P}.http"), "port"]).is_ok_and(|p| p == port.to_string()) && gs(&["get", P, "mode"]).is_ok_and(|m| m == "'manual'")
+    }
+    pub fn describe() -> String {
+        match gs(&["get", P, "mode"]).as_deref() {
+            Ok("'manual'") => format!("{}:{}", gs(&["get", &format!("{P}.http"), "host"]).unwrap_or_default().trim_matches('\''), gs(&["get", &format!("{P}.http"), "port"]).unwrap_or_default()),
+            Ok("'auto'") => "an automatic script".into(),
+            _ => String::new(),
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    /// Runs against a scratch registry key and a scratch settings folder.
+    #[test]
+    fn puts_back_exactly_what_was_there() {
+        let dir = std::env::temp_dir().join(format!("lanefuse-test-{}", std::process::id()));
+        std::env::set_var("LANEFUSE_HOME", &dir);
+        std::env::set_var("LANEFUSE_PROXY_KEY", format!("Software\\LaneFuseTest{}", std::process::id()));
+        let m = |v: [Option<&str>; 4]| -> BTreeMap<String, Option<String>> {
+            ["ProxyEnable", "ProxyServer", "ProxyOverride", "AutoConfigURL"].iter().map(|s| s.to_string()).zip(v.map(|x| x.map(str::to_string))).collect()
+        };
+        for before in [m([None, None, None, None]), m([Some("0"), Some("old:80"), None, None]), m([Some("1"), Some("corp:8080"), Some("*.corp"), Some("http://corp/p.pac")])] {
+            os::write(&before).unwrap();
+            enable(7799).unwrap();
+            assert_eq!(describe(), "127.0.0.1:7799");
+            enable(7801).unwrap(); // as after a crash: must not save LaneFuse's own values as "before"
+            assert!(left_over());
+            let run = format!("{}\\RunOnce", std::env::var("LANEFUSE_PROXY_KEY").unwrap());
+            let at_login = || unsafe {
+                use windows::{core::{w, HSTRING}, Win32::System::Registry::*};
+                RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(&run), w!("LaneFuseRestoreProxy"), RRF_RT_REG_SZ, None, None, None).is_ok()
+            };
+            assert!(at_login());
+            restore().unwrap();
+            assert_eq!(os::read().unwrap(), before);
+            assert!(!left_over() && !at_login());
+        }
+        // Another program took over meanwhile: leave it alone.
+        enable(7799).unwrap();
+        let other = m([Some("1"), Some("other:1"), None, None]);
+        os::write(&other).unwrap();
+        restore().unwrap();
+        assert_eq!(os::read().unwrap(), other);
+        os::write(&m([None, None, None, None])).unwrap();
+        unsafe {
+            use windows::Win32::System::Registry::*;
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &windows::core::HSTRING::from(std::env::var("LANEFUSE_PROXY_KEY").unwrap()));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

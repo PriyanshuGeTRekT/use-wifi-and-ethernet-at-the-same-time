@@ -1,0 +1,20 @@
+[package]
+name = "lanefuse-cli"
+description = "LaneFuse without a window: fuse connections, test, download and inspect from a terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "lanefuse-cli"
+path = "src/main.rs"
+
+[dependencies]
+lanefuse-engine.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+clap = { version = "4", features = ["derive"] }

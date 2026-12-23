@@ -1,0 +1,58 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "LaneFuse",
+  "version": "../package.json",
+  "identifier": "io.github.priyanshugetrekt.lanefuse",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:5199",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../ui/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "LaneFuse",
+        "width": 1240,
+        "height": 820,
+        "minWidth": 940,
+        "minHeight": 640,
+        "center": true,
+        "visible": false,
+        "backgroundColor": "#05191F",
+        "theme": "Dark"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "category": "Utility",
+    "shortDescription": "Use Wi-Fi, Ethernet and phone data at the same time",
+    "longDescription": "LaneFuse spreads your connections over all your internet links at once, and shows what every app does online.",
+    "copyright": "© 2026 PriyanshuGeTRekT",
+    "homepage": "https://github.com/PriyanshuGeTRekT/use-wifi-and-ethernet-at-the-same-time",
+    "licenseFile": "../LICENSE",
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    }
+  }
+}

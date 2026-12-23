@@ -1,0 +1,90 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+permissions:
+  contents: read
+
+jobs:
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, args: "--bundles nsis" }
+          - { os: macos-latest, args: "--target universal-apple-darwin --bundles dmg", targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
+          - { os: ubuntu-22.04, args: "--bundles appimage,deb" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.targets }}" }
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf xvfb imagemagick dbus-x11 dconf-gsettings-backend gsettings-desktop-schemas
+      - run: npm ci
+      - run: cargo test --release -p lanefuse-engine
+      - run: cargo build --release -p lanefuse-cli
+      - name: Second Mac architecture for the command line tool
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --release -p lanefuse-cli --target x86_64-apple-darwin
+          lipo -create -output target/release/cli-universal target/release/lanefuse-cli target/x86_64-apple-darwin/release/lanefuse-cli
+          mv target/release/cli-universal target/release/lanefuse-cli
+      - run: npx tauri build ${{ matrix.args }}
+
+      - name: Real tests on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: tests/windows.ps1 target/release/lanefuse-cli.exe target/release/lanefuse.exe looks
+      - name: Real tests on macOS
+        if: runner.os == 'macOS'
+        run: bash tests/mac.sh target/release/lanefuse-cli target/universal-apple-darwin/release/lanefuse looks
+      - name: Two links on Linux
+        if: runner.os == 'Linux'
+        run: sudo bash tests/two-links.sh target/release/lanefuse-cli
+      - name: Real tests on Linux
+        if: runner.os == 'Linux'
+        run: bash tests/linux.sh target/release/lanefuse-cli target/release/lanefuse looks
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "looks-${{ runner.os }}", path: looks, if-no-files-found: ignore }
+
+      - name: Collect the downloads
+        shell: bash
+        run: |
+          mkdir out; b=target/release/bundle
+          case "$RUNNER_OS" in
+            Windows) cp $b/nsis/*-setup.exe out/LaneFuse-Setup.exe; cp target/release/lanefuse.exe out/LaneFuse-Portable.exe; cp target/release/lanefuse-cli.exe out/ ;;
+            macOS) cp target/universal-apple-darwin/release/bundle/dmg/*.dmg out/LaneFuse.dmg; cp target/release/lanefuse-cli out/lanefuse-cli-macos ;;
+            Linux) cp $b/appimage/*.AppImage out/LaneFuse.AppImage; cp $b/deb/*.deb out/LaneFuse.deb; cp target/release/lanefuse-cli out/lanefuse-cli-linux ;;
+          esac
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with: { name: "app-${{ runner.os }}", path: out }
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: app
+    runs-on: ubuntu-latest
+    permissions: { contents: write, id-token: write, attestations: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: app-*, path: out, merge-multiple: true }
+      - run: cd out && sha256sum * | tee SHA256SUMS.txt
+      - uses: actions/attest-build-provenance@v2
+        with: { subject-path: "out/*" }
+      - run: gh release create "$GITHUB_REF_NAME" out/* --title "LaneFuse ${GITHUB_REF_NAME#v}" --notes-file docs/release-notes.md
+        env: { GH_TOKEN: "${{ github.token }}" }
