@@ -47,6 +47,7 @@ $w = Start-Process $App -PassThru; Start-Sleep 15; if ($w.HasExited) { throw 'th
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
 [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size); $i.Save("$PWD\$Looks\windows.png"); Stop-Process -Id $w.Id; Start-Sleep 2
+if (Test-Path "$env:LANEFUSE_HOME\window-error.txt") { Get-Content "$env:LANEFUSE_HOME\window-error.txt"; throw 'a page in the window broke' }; 'ok   no page broke'
 '== installing, and uninstalling while it is on'
 Set-ItemProperty $key ProxyEnable 1; $before = State
 Set-Content "$env:LANEFUSE_HOME\settings.json" '{"fuseOnStart":true}'

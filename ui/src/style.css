@@ -87,7 +87,8 @@ input[type="number"] { width: 96px; font-variant-numeric: tabular-nums; }
 /* Combine */
 .hero { position: relative; height: clamp(330px, 47vh, 440px); background: radial-gradient(90% 130% at 50% 40%, #0c333d 0%, var(--bg) 72%); overflow: hidden; }
 [data-theme="light"] .hero { background: radial-gradient(90% 130% at 50% 40%, #fff 0%, var(--bg) 78%); }
-.hero canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.hero canvas, .hero .flat { position: absolute; inset: 0; width: 100%; height: 100%; } .hero canvas[hidden] { display: none; }
+.flat path { fill: none; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 .lanes { list-style: none; padding: 0; position: absolute; inset: 0; pointer-events: none; }
 .lanes li { position: absolute; left: 36px; transform: translateY(calc(-100% - 15px)); display: flex; align-items: baseline; gap: 14px; }
 .lanes b { font-size: 15px; font-weight: 620; font-stretch: 108%; display: flex; align-items: center; gap: 7px; }

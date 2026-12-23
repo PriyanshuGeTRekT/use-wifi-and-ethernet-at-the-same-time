@@ -16,6 +16,7 @@ const VIEWS: Record<string, [string, () => ReactNode]> = { fuse: ["Combine", Fus
 class Net extends Component<{ children: ReactNode }, { bad?: Error }> {
   state: { bad?: Error } = {};
   static getDerivedStateFromError(bad: Error) { return { bad }; }
+  componentDidCatch(e: Error) { api.broke(`${e.message}\n${e.stack ?? ""}`).catch(() => {}); }
   render() { return this.state.bad ? <div className="page"><div className="empty"><b>This page stopped working</b><p>{this.state.bad.message}. Combining your links goes on in the background.</p><button type="button" className="btn" onClick={() => this.setState({ bad: undefined })}>Open it again</button></div></div> : this.props.children; }
 }
 

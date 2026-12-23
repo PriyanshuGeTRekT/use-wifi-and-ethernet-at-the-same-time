@@ -59,25 +59,33 @@ void main(){
 }`;
 
 export class Braid {
-  private gl: WebGL2RenderingContext | null; private u: Record<string, WebGLUniformLocation | null> = {}; private raf = 0; private last = 0; private time = 0;
+  private gl: WebGL2RenderingContext | null = null; private u: Record<string, WebGLUniformLocation | null> = {}; private raf = 0; private last = 0; private time = 0;
   private fuse: number; private now: { load: number; share: number; alive: number; run: number }[] = [];
   private calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
   private seen = new IntersectionObserver(([e]) => (this.visible = e.isIntersecting));
   private visible = true;
-  constructor(private c: HTMLCanvasElement, public scene: Scene) {
+  /** `flat` hears whether the graphics chip can't draw this, so a plain picture is needed instead. */
+  constructor(private c: HTMLCanvasElement, public scene: Scene, private flat: (yes: boolean) => void) {
     this.fuse = scene.fused ? 1 : 0;
-    this.gl = c.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false, powerPreference: "low-power" });
-    if (!this.gl || !this.build()) { this.gl = null; c.dataset.flat = "1"; }
-    c.addEventListener("webglcontextlost", (e) => { e.preventDefault(); this.gl = null; });
-    c.addEventListener("webglcontextrestored", () => { this.gl = c.getContext("webgl2"); this.build(); });
+    this.open();
+    c.addEventListener("webglcontextlost", (e) => { e.preventDefault(); this.gl = null; this.flat(true); });
+    c.addEventListener("webglcontextrestored", () => this.open());
     this.seen.observe(c);
     this.frame = this.frame.bind(this);
     this.raf = requestAnimationFrame(this.frame);
   }
+  private open() {
+    this.gl = this.c.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false, powerPreference: "low-power" });
+    if (!this.gl || !this.build()) this.gl = null;
+    this.flat(!this.gl);
+  }
   private build() {
-    const g = this.gl!, pr = g.createProgram()!;
+    // Without a working graphics chip (virtual machines, a driver that just crashed) these are null.
+    const g = this.gl!, pr = g.createProgram();
+    if (!pr) return false;
     for (const [t, s] of [[g.VERTEX_SHADER, "#version 300 es\nvoid main(){ gl_Position = vec4(vec2(gl_VertexID == 1 ? 3 : -1, gl_VertexID == 2 ? 3 : -1), 0, 1); }"], [g.FRAGMENT_SHADER, FRAG]] as const) {
-      const sh = g.createShader(t)!;
+      const sh = g.createShader(t);
+      if (!sh) return false;
       g.shaderSource(sh, s); g.compileShader(sh);
       if (!g.getShaderParameter(sh, g.COMPILE_STATUS)) { console.error(g.getShaderInfoLog(sh)); return false; }
       g.attachShader(pr, sh);
@@ -119,4 +127,14 @@ export class Braid {
 }
 /** Centre of lane i as a fraction of the height, matching the shader. */
 export const laneY = (i: number, n: number) => 0.5 + (i - (n - 1) / 2) * Math.min(0.29, 0.78 / Math.max(n, 2));
+/** The same fibres as one line each, for the plain picture. The box is 1000 by 1000. */
+export function plainPath(i: number, n: number, main: boolean, fused: boolean) {
+  const step = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const y0 = laneY(i, n) - 0.5, end = fused || main ? 1 : 0.34, to: string[] = [];
+  for (let x = 0; x <= end + 1e-6; x += 0.01) {
+    const twist = fused && n > 1 ? 0.118 * step(0.49, 0.61, x) * (1 - 0.22 * step(0.7, 1, x)) * Math.sin((2 * Math.PI * i) / n + (x - 0.3) * 13) : 0;
+    to.push(`${(x * 1000).toFixed(0)} ${((0.5 + (fused || main ? y0 * (1 - step(0.29, 0.5, x)) : y0) + twist) * 1000).toFixed(1)}`);
+  }
+  return `M${to.join("L")}`;
+}
 export const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255) as [number, number, number];

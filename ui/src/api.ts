@@ -20,6 +20,8 @@ export function on<P>(event: "speed" | "alert" | "fused", f: (p: P) => void): ()
 
 export const api = {
   about: () => call<T.About>("about"),
+  /** Keeps the last error of the window in a file, for bug reports and for the tests. */
+  broke: (text: string) => call<void>("broke", { text }),
   status: () => call<T.Status>("status"),
   fuse: (on: boolean) => call<void>("fuse", { on }),
   config: () => call<T.Config>("config"),

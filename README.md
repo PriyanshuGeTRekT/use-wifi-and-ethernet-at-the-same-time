@@ -156,8 +156,8 @@ Add `--json` to `links`, `test`, `apps` or `check` for output that scripts can r
 ## What was tested
 
 - **On a real PC** (Windows 11, Ethernet and Wi-Fi from two providers): combining, the speeds above, Split download with checksums, rules, blocking a site, UDP, per-app counting, the safety checks, and getting the proxy setting back after the app was killed.
-- **On every change, automatically:** [two links of 80 and 40 Mbps on Linux](tests/two-links.sh) that must add up, survive losing one link in the middle of a download, and use it again when it returns. Both links are also unplugged and plugged in again during a download. On [Windows](tests/windows.ps1), [macOS](tests/mac.sh) and [Linux](tests/linux.sh): setting the real system proxy and putting it back after a crash, and comparing the byte count with a download of known size.
-- **Not tested yet:** Windows 10, a real Mac or Linux PC with two connections, two Wi-Fi adapters, a phone over USB, and Windows on ARM. Reports are welcome in [Discussions](https://github.com/PriyanshuGeTRekT/use-wifi-and-ethernet-at-the-same-time/discussions).
+- **On every change, automatically:** [two links of 80 and 40 Mbps on Linux](tests/two-links.sh) that must add up, survive losing one link in the middle of a download, and use it again when it returns. Both links are also unplugged and plugged in again during a download. The backup link, the data limit and the hosts file are checked there too. On [Windows](tests/windows.ps1), [macOS 15 on Intel](tests/mac.sh) and [Linux](tests/linux.sh): opening the window, setting the real system proxy and putting it back after a crash, and comparing the byte count with a download of known size. On Windows also the firewall block, the installer and the uninstaller.
+- **Not tested yet:** Windows 10, Macs with Apple silicon, a real Mac or Linux PC with two connections, two Wi-Fi adapters, a phone over USB, and Windows on ARM. Reports are welcome in [Discussions](https://github.com/PriyanshuGeTRekT/use-wifi-and-ethernet-at-the-same-time/discussions).
 
 ## FAQ
 

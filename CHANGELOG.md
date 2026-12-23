@@ -20,7 +20,7 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 ### Known limits
 - Programs that ignore the system proxy, such as many games, stay on the main link.
 - A single connection can't be split over links. Split download does it for files.
-- Not tested yet on a real Mac or Linux PC with two connections, with two Wi-Fi adapters, or with a phone over USB.
+- Not tested yet on Windows 10, on Macs with Apple silicon, on a real Mac or Linux PC with two connections, with two Wi-Fi adapters, or with a phone over USB.
 - The downloads aren't code-signed.
 
 [Unreleased]: https://github.com/PriyanshuGeTRekT/use-wifi-and-ethernet-at-the-same-time/compare/v1.0.0...HEAD

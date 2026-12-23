@@ -55,6 +55,10 @@ fn folder(app: &AppHandle, cfg: &Config) -> PathBuf {
 }
 
 #[tauri::command]
+fn broke(text: String) {
+    let _ = std::fs::write(lanefuse_engine::config::home().join("window-error.txt"), text.chars().take(4000).collect::<String>());
+}
+#[tauri::command]
 fn about(app: AppHandle, s: S) -> About {
     About { version: env!("CARGO_PKG_VERSION"), os: std::env::consts::OS, autostart: app.autolaunch().is_enabled().unwrap_or(false), download_dir: folder(&app, &s.engine.config()).to_string_lossy().into() }
 }
@@ -353,7 +357,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            about, status, fuse, config, set_config, connections, close_connection, apps, doors, alerts, alerts_seen, alerts_clear, exact, safety_check, firewall_block, firewall_list, speed_test, speed_history, split_start,
+            about, broke, status, fuse, config, set_config, connections, close_connection, apps, doors, alerts, alerts_seen, alerts_clear, exact, safety_check, firewall_block, firewall_list, speed_test, speed_history, split_start,
             split_list, split_stop, split_forget, split_show, reveal_app, pick_folder, set_autostart, open_page
         ])
         .build(tauri::generate_context!())

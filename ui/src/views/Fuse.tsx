@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import { Braid, laneY, rgb, type Scene } from "../braid";
+import { Braid, laneY, plainPath, rgb, type Scene } from "../braid";
 import { Bands, Pings } from "../charts";
 import { bytes, country, mbps, span, speed } from "../fmt";
 import { Icon } from "../icons";
@@ -18,7 +18,7 @@ const ABOUT: Record<Mode, string> = {
 function Hero() {
   const { status: s, config, say } = useApp();
   const canvas = useRef<HTMLCanvasElement>(null), braid = useRef<Braid>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(false), [flat, setFlat] = useState(false);
   const links = s.links.slice(0, 6), live = usable(s);
   const light = document.documentElement.dataset.theme === "light";
   const now = links.reduce((n, l) => n + l.rxRate, 0), up = links.reduce((n, l) => n + l.txRate, 0);
@@ -33,12 +33,18 @@ function Hero() {
   if (braid.current) braid.current.scene = scene;
   // The picture lives as long as the view; new numbers are handed over above.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { const b = new Braid(canvas.current!, scene); braid.current = b; return () => b.stop(); }, []);
+  useEffect(() => { const b = new Braid(canvas.current!, scene, setFlat); braid.current = b; return () => b.stop(); }, []);
   const flip = async () => { setBusy(true); try { await api.fuse(!s.fused); } catch (e) { say(String(e), true); } setBusy(false); };
   const [big, unit] = speed(now), [ub, uu] = speed(up);
   return (
     <section className={`hero ${s.fused ? "on" : ""}`}>
-      <canvas ref={canvas} />
+      <canvas ref={canvas} hidden={flat} />
+      {flat && <svg className="flat" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
+        {links.map((l, i) => {
+          const d = plainPath(i, links.length, l.isDefault, s.fused), wide = 5 + 11 * Math.sqrt(scene.strands[i].share);
+          return <g key={l.id} stroke={colour(l.id)} opacity={live.includes(l) ? 1 : 0.35}><path d={d} strokeWidth={wide * 2} opacity=".2" /><path d={d} strokeWidth={wide} /></g>;
+        })}
+      </svg>}
       <ul className="lanes">
         {links.map((l, i) => {
           const [v, u] = speed(l.rxRate), out = !live.includes(l);

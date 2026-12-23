@@ -29,4 +29,5 @@ P
 echo "== safety"; "$CLI" check
 echo "== the window"
 "$APP" & P=$!; sleep 15; kill -0 $P || fail "the app closed by itself"; screencapture -x "$3/mac.png" || echo "no picture"; kill $P
+[ ! -e "$LANEFUSE_HOME/window-error.txt" ] || { cat "$LANEFUSE_HOME/window-error.txt"; fail "a page in the window broke"; }; echo "ok   no page broke"
 echo "== all good"

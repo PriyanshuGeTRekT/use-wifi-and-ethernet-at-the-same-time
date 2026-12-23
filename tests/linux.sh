@@ -17,6 +17,7 @@ wait; [ "$(state)" = "$BEFORE" ] || fail "not put back"; echo "ok   put back aft
 echo "== the window"
 Xvfb :7 -screen 0 1280x860x24 & sleep 2; export DISPLAY=:7
 "$APP" & P=$!; sleep 18; kill -0 $P || fail "the app closed by itself"; import -window root "$OUT/linux.png"; kill $P; sleep 3
+[ ! -e "$LANEFUSE_HOME/window-error.txt" ] || { cat "$LANEFUSE_HOME/window-error.txt"; fail "a page in the window broke"; }; echo "ok   no page broke"
 echo "== the AppImage"
 export HOME=$PWD/home/user APPIMAGE_EXTRACT_AND_RUN=1; mkdir -p "$HOME"; echo "{\"fuseOnStart\":true}" > "$LANEFUSE_HOME/settings.json"
 ENTRY=$HOME/.config/autostart/lanefuse-restore-proxy.desktop
